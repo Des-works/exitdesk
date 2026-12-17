@@ -10,7 +10,7 @@ function Act({ desk, action, label, off }: { desk: DeskState; action: Action; la
     <button
       type="button"
       className="tile glass"
-      disabled={off || (!!desk.busy && desk.busy !== action)}
+      disabled={off || !!desk.unresolved || (!!desk.busy && desk.busy !== action)}
       aria-busy={desk.busy === action}
       onClick={() => !desk.busy && desk.role(action)}
     >

@@ -1,6 +1,6 @@
 // The setup sequence: each step lights up with its transaction.
 import { motion } from 'motion/react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { txUrl } from '../chain/net.ts';
 import { External } from './Link.tsx';
 import type { useDesk } from './useDesk.ts';
@@ -14,11 +14,14 @@ export function Setup({ desk }: { desk: ReturnType<typeof useDesk> }) {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [error, done, steps.length]);
+  // The launch button is gone: keep a keyboard or screen reader user in place.
+  const title = useRef<HTMLHeadingElement>(null);
+  useEffect(() => title.current!.focus({ preventScroll: true }), []);
   const seconds = startedAt ? Math.max(0, Math.round((now - startedAt) / 1000)) : 0;
 
   return (
     <section className="setup" aria-labelledby="setup-title">
-      <h2 id="setup-title">{done === steps.length ? 'Your desk is live' : 'Building your desk'}</h2>
+      <h2 id="setup-title" ref={title} tabIndex={-1}>{done === steps.length ? 'Your desk is live' : 'Building your desk'}</h2>
       <p className="lede">Real transactions on Stellar testnet.</p>
       <div className="progress" role="progressbar" aria-label="Setup" aria-valuemin={0} aria-valuemax={steps.length} aria-valuenow={done}>
         <motion.i initial={false} animate={{ scaleX: done / steps.length }} transition={{ type: 'spring', stiffness: 90, damping: 18 }} />

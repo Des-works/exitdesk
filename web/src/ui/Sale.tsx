@@ -34,7 +34,7 @@ export function Sale({ desk, selling, tank, onLent }: {
   const action = selling ? `Sell ${SELL / 10_000_000n} DTF` : lent ? 'Take it back' : `Lend ${LEND / 10_000_000n} TUSD`;
   const doing = busy === 'sell' ? 'Selling' : busy === 'deposit' ? 'Lending' : busy === 'withdraw' ? 'Taking it back' : action;
   // Nothing is sold without an estimate on screen.
-  const blocked = !!busy || unresolved || (selling && !quote);
+  const blocked = !!busy || !!unresolved || (selling && !quote);
 
   async function press() {
     if (blocked) return;

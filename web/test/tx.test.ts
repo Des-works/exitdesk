@@ -16,7 +16,9 @@ function interrupted() {
     removeItem: (k: string) => void memory.delete(k),
   };
   const tx = new TransactionBuilder(new Account(source.publicKey(), '1'), { fee: BASE_FEE, networkPassphrase: Networks.TESTNET })
-    .addOperation(operation()).setTimeout(60).build();
+    .addOperation(operation())
+    .setTimebounds(1_000_000, 1_000_060)
+    .build();
   tx.sign(source);
   const store = openStore(storage);
   store.data.pending[source.publicKey()] = { step: 'deposit', hash: 'ab', xdr: tx.toXDR(), maxTime: Number(tx.timeBounds!.maxTime) };
@@ -77,12 +79,13 @@ it('keeps the outcome of an action, so a reload can show it', async () => {
 it('drops an envelope once the lookup has read past its time bound', async () => {
   const store = interrupted();
   const { maxTime } = store.data.pending[source.publicKey()];
-  vi.spyOn(server, 'getTransaction').mockResolvedValue(missing(maxTime + 1, maxTime - 3600));
+  vi.spyOn(server, 'getTransaction').mockResolvedValue(missing(maxTime + 1, maxTime - 60));
 
   const landed = await createSender(store, () => ({ tokens: [] })).reconcile(source.publicKey());
 
-  expect(landed).toBeUndefined();
+  expect(landed).toEqual({ step: 'deposit', expired: true });
   expect(store.data.pending).toEqual({});
+  expect(store.data.outcome).toEqual({ step: 'deposit', expired: true });
 });
 
 it('stays pending when history is short and the sequence number was used', async () => {
@@ -100,4 +103,17 @@ it('stays pending when history is short and the sequence number was used', async
 
   expect(Object.keys(store.data.pending)).toHaveLength(1);
   expect(send).not.toHaveBeenCalled();
+});
+
+it('does not trust history that starts after the signed lower bound', async () => {
+  const store = interrupted();
+  const { maxTime } = store.data.pending[source.publicKey()];
+  // One second short of the lower bound: a ledger that took it may be gone.
+  vi.spyOn(server, 'getTransaction').mockResolvedValue(missing(maxTime + 1, maxTime - 59));
+  const account = vi.spyOn(server, 'getAccount').mockResolvedValue(new Account(source.publicKey(), '1') as never);
+
+  const landed = await createSender(store, () => ({ tokens: [] })).reconcile(source.publicKey());
+
+  expect(account).toHaveBeenCalled(); // only the unused sequence number settled it
+  expect(landed?.expired).toBe(true);
 });

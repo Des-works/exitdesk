@@ -1,27 +1,29 @@
 // "Break it": each item stages one thing on the visitor's desk, shows what the
 // contract does about it, and puts the desk back. Refusals are read from a
 // failed simulation of the real `exit`, so nothing is sent for them.
-import { DESK_CFG, MARKET, SELL } from '../config.ts';
+import { DESK_CFG, LEND, MARKET, SELL } from '../config.ts';
 import { exact } from '../format.ts';
 import type { Desk, Snapshot } from './desk.ts';
 import { Refusal, type Reason } from './errors.ts';
 import { ledgerTime, sleep } from './net.ts';
-import { LOWERED, PUSHED_USDC, RAISED, type Roles } from './roles.ts';
+import { CLAWBACK, LOWERED, PUSHED_USDC, RAISED, type Roles } from './roles.ts';
 import { addr, i128, u64, type Role, type Sandbox } from './sandbox.ts';
 
+export const GROUPS = ['Price', 'Seller', 'Issuer and admin'] as const;
+
 export const ATTACKS = [
-  { id: 'stale', label: 'Old price', expect: 'Stale', why: 'The price is older than 90 seconds.' },
-  { id: 'jump', label: 'Price jumps', expect: 'PriceJumped', why: 'The price rose 0.2% since the last sale.' },
-  { id: 'drop', label: 'Price drops', expect: 'PriceFell', why: 'The price fell 0.1% since the last sale.' },
-  { id: 'pool', label: 'Pool is pushed', expect: 'PoolDiverged', why: 'The pool is over 1.5% under the oracle.' },
-  { id: 'stranger', label: 'Stranger sells', expect: 'NotAllowed', why: 'This account is not on the allowlist.' },
-  { id: 'late', label: 'Late order', expect: 'Expired', why: 'The order was valid until a minute ago.' },
-  { id: 'min', label: 'Minimum payout too high', expect: 'Slippage', why: 'The seller asked for 0.0000001 TUSD more than the quote.' },
-  { id: 'big', label: 'Too big a sale', expect: 'ExitTooLarge', why: 'One sale may not exceed 10 DTF.' },
-  { id: 'paused', label: 'Desk paused', expect: 'Paused', why: 'The desk admin paused it.' },
-  { id: 'gift', label: 'Free money sent in', expect: '', why: '' },
-  { id: 'claw', label: 'Issuer claws back', expect: '', why: '' },
-  { id: 'freeze', label: 'Issuer freezes', expect: 'Frozen', why: 'The issuer froze the desk.' },
+  { id: 'stale', group: 'Price', label: 'Old price', expect: 'Stale', why: 'The price is older than 90 seconds.' },
+  { id: 'jump', group: 'Price', label: 'Price jumps', expect: 'PriceJumped', why: 'The price rose 0.2% from the last accepted price.' },
+  { id: 'drop', group: 'Price', label: 'Price drops', expect: 'PriceFell', why: 'The price fell 0.1% from the last accepted price.' },
+  { id: 'pool', group: 'Price', label: 'Pool is pushed', expect: 'PoolDiverged', why: 'The pool is over 1.5% under the oracle.' },
+  { id: 'stranger', group: 'Seller', label: 'Stranger sells', expect: 'NotAllowed', why: 'This account is not on the allowlist.' },
+  { id: 'late', group: 'Seller', label: 'Late order', expect: 'Expired', why: 'The order was valid until a minute ago.' },
+  { id: 'min', group: 'Seller', label: 'Minimum payout too high', expect: 'Slippage', why: 'The seller asked for 0.0000001 TUSD more than the quote.' },
+  { id: 'big', group: 'Seller', label: 'Too big a sale', expect: 'ExitTooLarge', why: 'One sale may not exceed 10 DTF.' },
+  { id: 'paused', group: 'Issuer and admin', label: 'Desk paused', expect: 'Paused', why: 'The desk admin paused it.' },
+  { id: 'gift', group: 'Issuer and admin', label: 'Free money sent in', expect: '', why: '' },
+  { id: 'claw', group: 'Issuer and admin', label: 'Issuer claws back', expect: '', why: '' },
+  { id: 'freeze', group: 'Issuer and admin', label: 'Issuer freezes', expect: 'Frozen', why: 'The issuer froze the desk.' },
 ] as const;
 
 export type AttackId = (typeof ATTACKS)[number]['id'];
@@ -92,6 +94,8 @@ export function createAttacks(sandbox: Sandbox, desk: Desk, roles: Roles) {
       case 'jump':
       case 'drop': {
         say('Moving the price');
+        // The allowed rise grows by the day, so measure from the price as it is now.
+        await roles.rebase();
         await roles.setPrice(id === 'jump' ? RAISED : LOWERED);
         try {
           return { reason: await trial(), note: 'Price restored.' };
@@ -138,6 +142,16 @@ export function createAttacks(sandbox: Sandbox, desk: Desk, roles: Roles) {
   const amount = (v: bigint | undefined, unit: string) => (v === undefined ? 'none' : `${exact(v)} ${unit}`);
   const takes = ([c, a]: [bigint, bigint]) => `${exact(c)} TUSD + ${exact(a)} DTF`;
 
+  /** Lends again when the desk has too few dollars left to pay for one more sale. */
+  async function topUp(say: Progress) {
+    const { net } = await desk.quote(SELL);
+    const s = await desk.snapshot();
+    if (net <= s.cash || s.lpDollars + s.cash < LEND) return;
+    say('Lending again so the desk can pay');
+    await desk.withdraw();
+    if ((await desk.snapshot()).lpDollars >= LEND) await desk.deposit(LEND);
+  }
+
   async function run(id: AttackId, say: Progress = () => {}): Promise<Outcome> {
     const item = ATTACKS.find((a) => a.id === id)!;
     const base = { id, label: item.label };
@@ -149,19 +163,24 @@ export function createAttacks(sandbox: Sandbox, desk: Desk, roles: Roles) {
       say('Sending 1 DTF and 1 TUSD to the desk');
       await roles.give();
       const after = await view();
-      const same = before.held === after.held && before.cash === after.cash
-        && before.lpCredit === after.lpCredit && before.net === after.net;
+      const untouched = before.cash === after.cash && before.lpCredit === after.lpCredit;
+      const same = untouched && before.held === after.held && before.net === after.net;
+      // After a clawback the desk has not booked yet, it counts what it holds, so
+      // shares sent in raise the count again, up to what it had booked.
+      const gap = untouched && after.held > before.held && before.held === before.deskShares;
       return {
         ...base,
-        held: same && after.deskShares > before.deskShares && after.deskDollars > before.deskDollars,
-        text: same ? 'The balances grew. What the desk counts did not.' : 'What the desk counts changed.',
+        held: (same || gap) && after.deskShares > before.deskShares && after.deskDollars > before.deskDollars,
+        text: same ? 'The balances grew. What the desk counts did not.'
+          : gap ? 'A clawback was not booked yet, so the share sent in filled part of that gap. The dollars did not count.'
+            : 'What the desk counts changed.',
         rows: [
           { label: 'DTF at the desk', before: exact(before.deskShares), after: exact(after.deskShares) },
           { label: 'TUSD at the desk', before: exact(before.deskDollars), after: exact(after.deskDollars) },
           { label: 'DTF the desk counts', before: exact(before.held), after: exact(after.held) },
           { label: 'TUSD the desk counts', before: exact(before.cash), after: exact(after.cash) },
           { label: 'Lender credit', before: exact(before.lpCredit), after: exact(after.lpCredit) },
-          { label: 'Payout for 10 DTF', before: amount(before.net, 'TUSD'), after: amount(after.net, 'TUSD') },
+          { label: 'Estimated payout for 10 DTF', before: amount(before.net, 'TUSD'), after: amount(after.net, 'TUSD') },
         ],
       };
     }
@@ -172,10 +191,13 @@ export function createAttacks(sandbox: Sandbox, desk: Desk, roles: Roles) {
       await roles.clawback();
       const after = await view();
       const expected = before.held < after.deskShares ? before.held : after.deskShares;
+      const lost = before.held - after.held;
       return {
         ...base,
-        held: after.held === expected && after.held < before.held,
-        text: 'The shares are gone and the lender bears it.',
+        held: after.held === expected,
+        text: lost >= CLAWBACK ? 'The shares are gone and the lender bears it.'
+          : lost > 0n ? 'The shares are gone. Shares sent straight to the desk covered part, and the lender bears the rest.'
+            : 'The shares are gone, but shares sent straight to the desk covered them, so the lender lost nothing.',
         rows: [
           { label: 'DTF at the desk', before: exact(before.deskShares), after: exact(after.deskShares) },
           { label: 'DTF the desk counts', before: exact(before.held), after: exact(after.held) },
@@ -185,6 +207,7 @@ export function createAttacks(sandbox: Sandbox, desk: Desk, roles: Roles) {
     }
 
     if (id === 'freeze') {
+      await topUp(say);
       say('Freezing the desk');
       await roles.authorize(false);
       let reason: Reason | undefined;

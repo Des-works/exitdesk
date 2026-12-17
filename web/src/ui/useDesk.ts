@@ -5,7 +5,8 @@ import { createDesk, type Desk, type Quote, type Snapshot } from '../chain/desk.
 import { Refusal, type Reason } from '../chain/errors.ts';
 import { createRoles, type Action, type Roles } from '../chain/roles.ts';
 import { SETUP_STEPS, createSandbox, type Sandbox, type StepUpdate } from '../chain/sandbox.ts';
-import { ACTION_STEPS, openStore } from '../chain/store.ts';
+import { openStore } from '../chain/store.ts';
+import type { Settled } from '../chain/tx.ts';
 import { DESK_CFG, LEND, SELL } from '../config.ts';
 import { ALL, checksFor, type Check } from './checks.ts';
 
@@ -36,9 +37,10 @@ interface Chain {
 }
 
 /** How the last action ended, as stored with the sandbox. */
-function lastOutcome(sandbox: Sandbox): { receipt?: Receipt; refused?: Refused } {
+function lastOutcome(sandbox: Sandbox): { receipt?: Receipt; refused?: Refused; expired?: boolean } {
   const o = sandbox.store.data.outcome;
   if (!o) return {};
+  if (o.expired) return { expired: true };
   if (o.refused) return { refused: { reason: o.refused, hash: o.hash } };
   const hash = o.hash!;
   if (o.step === 'exit') return { receipt: { kind: 'sell', hash, net: String(o.value) } };
@@ -47,9 +49,39 @@ function lastOutcome(sandbox: Sandbox): { receipt?: Receipt; refused?: Refused }
   return { receipt: { kind: 'withdraw', hash, dollars, shares } };
 }
 
-/** A sent action whose end is not known yet. */
-const waitingOn = (sandbox: Sandbox) =>
-  Object.values(sandbox.store.data.pending).some((p) => ACTION_STEPS.includes(p.step));
+/** What is left over: a sent write with no known end, or a scenario not put back. */
+function leftOver(sandbox: Sandbox): 'pending' | 'job' | undefined {
+  const { pending, job } = sandbox.store.data;
+  return Object.keys(pending).length ? 'pending' : job ? 'job' : undefined;
+}
+
+function jobDone(sandbox: Sandbox) {
+  delete sandbox.store.data.job;
+  sandbox.store.save();
+}
+
+/**
+ * Runs something that changes the desk in more than one write. It stays recorded
+ * until it ends or the contract refuses, so a lost answer or a reload is cleaned up.
+ */
+async function staged(sandbox: Sandbox, job: string, run: () => Promise<void>) {
+  sandbox.store.data.job = job;
+  sandbox.store.save();
+  try {
+    await run();
+  } catch (e) {
+    if (e instanceof Refusal) jobDone(sandbox);
+    throw e;
+  }
+  jobDone(sandbox);
+}
+
+/** Puts back a desk that an interrupted scenario left part way. */
+async function cleanUp({ sandbox, roles }: Chain) {
+  if (leftOver(sandbox) !== 'job') return;
+  await roles.healthy();
+  jobDone(sandbox);
+}
 
 // Only fields that are safe to print: nothing that could carry a key or an envelope.
 const note = (what: string, e: unknown) =>
@@ -62,7 +94,8 @@ export function useDesk() {
   const [busy, setBusy] = useState<Busy>();
   const [progress, setProgress] = useState<string>();
   const [waiting, setWaiting] = useState(false);
-  const [unresolved, setUnresolved] = useState(false);
+  const [unresolved, setUnresolved] = useState<'pending' | 'job'>();
+  const [expired, setExpired] = useState(false);
   const [receipt, setReceipt] = useState<Receipt>();
   const [refused, setRefused] = useState<Refused>();
   const [attack, setAttack] = useState<Attack>();
@@ -95,7 +128,8 @@ export function useDesk() {
     const last = lastOutcome(sandbox);
     setReceipt(last.receipt);
     setRefused(last.refused);
-    setUnresolved(waitingOn(sandbox));
+    setExpired(!!last.expired);
+    setUnresolved(leftOver(sandbox));
   }, []);
 
   const start = useCallback(async () => {
@@ -121,6 +155,7 @@ export function useDesk() {
         // One that cannot be settled now stays stored and is shown as waiting.
         await sandbox.sender.reconcile(key.publicKey()).catch((e) => note('still waiting', e));
       }
+      await cleanUp(ref.current).catch((e) => note('still to clean up', e));
       setWaiting(false);
       await desk.freshPrice();
       await refresh();
@@ -170,6 +205,7 @@ export function useDesk() {
     setRefused(undefined);
     setCheck(undefined);
     setAttack(undefined);
+    setExpired(false);
   }, []);
 
   /** Holds the desk for one job: no other control and no heartbeat meanwhile. */
@@ -180,12 +216,19 @@ export function useDesk() {
     clear();
     try {
       await beating.current;
+      const { sandbox } = ref.current!;
+      // Nothing new is built while an earlier write is unsettled.
+      if (what !== 'confirm') {
+        if (leftOver(sandbox)) return false;
+        if (sandbox.store.data.outcome?.expired) delete sandbox.store.data.outcome;
+      }
       await job(ref.current!);
       return true;
     } catch (e) {
       if (e instanceof Refusal) {
         setRefused({ reason: e.reason, hash: e.hash });
-        const proof = checksFor(e.reason);
+        // A withdrawal reads no price, so its refusal proves nothing about the guards.
+        const proof = what !== 'withdraw' && checksFor(e.reason);
         if (proof) setCheck({ id: Date.now(), ...proof });
       } else {
         say(e);
@@ -195,7 +238,7 @@ export function useDesk() {
       await refresh().catch(say);
       // The receipt appears with the figures that follow from it, not before.
       setReceipt(lastOutcome(ref.current!.sandbox).receipt);
-      setUnresolved(waitingOn(ref.current!.sandbox));
+      setUnresolved(leftOver(ref.current!.sandbox));
       running.current = false;
       setBusy(undefined);
       setProgress(undefined);
@@ -218,24 +261,33 @@ export function useDesk() {
   }), [hold, view]);
 
   /** An oracle, issuer or admin button. */
-  const role = useCallback((action: Action) => hold(action, async ({ roles }) => {
-    await roles.run(action);
+  const role = useCallback((action: Action) => hold(action, async ({ sandbox, roles }) => {
+    // Restore is two writes. The others are one.
+    if (action === 'restore') await staged(sandbox, action, () => roles.run(action));
+    else await roles.run(action);
   }), [hold]);
 
-  const breakIt = useCallback((id: AttackId) => hold(id, async ({ attacks }) => {
-    const out = await attacks.run(id, setProgress);
-    setAttack(out);
-    setTried((all) => ({ ...all, [id]: out.held }));
-    const proof = out.reason && checksFor(out.reason, out.oldPrice);
-    if (proof) setCheck({ id: Date.now(), ...proof });
+  const breakIt = useCallback((id: AttackId) => hold(id, async ({ sandbox, attacks }) => {
+    await staged(sandbox, id, async () => {
+      const out = await attacks.run(id, setProgress);
+      setAttack(out);
+      setTried((all) => ({ ...all, [id]: out.held }));
+      const proof = out.reason && checksFor(out.reason, out.oldPrice);
+      if (proof) setCheck({ id: Date.now(), ...proof });
+    });
   }), [hold]);
 
-  /** Only looks up what was already sent. Nothing new is built. */
-  const confirm = useCallback(() => hold('confirm', async ({ sandbox }) => {
-    for (const [address, p] of Object.entries(sandbox.store.data.pending)) {
-      if (ACTION_STEPS.includes(p.step)) await sandbox.sender.reconcile(address);
+  /** Looks up what was already sent, then puts a half staged desk back. */
+  const confirm = useCallback(() => hold('confirm', async (chain) => {
+    const { sandbox } = chain;
+    const ended: Settled[] = [];
+    for (const address of Object.keys(sandbox.store.data.pending)) {
+      const result = await sandbox.sender.reconcile(address);
+      if (result) ended.push(result);
     }
+    await cleanUp(chain);
     restore();
+    if (ended.some((r) => r.expired && !r.step.startsWith('heartbeat'))) setExpired(true);
   }), [hold, restore]);
 
   const startOver = useCallback(() => {
@@ -249,7 +301,7 @@ export function useDesk() {
     : 0);
 
   return {
-    steps, ready, busy, progress, waiting, unresolved, receipt, refused, attack, tried, check, error, startedAt, feedOn,
+    steps, ready, busy, progress, waiting, unresolved, expired, receipt, refused, attack, tried, check, error, startedAt, feedOn,
     snapshot: view?.snapshot, quote: view?.quote, quoteRefused: view?.quoteRefused,
     ids: ref.current?.sandbox.ids, expiresIn, start, act, role, breakIt, confirm, clear, startOver,
   };

@@ -41,6 +41,9 @@ export function Console({ desk }: { desk: DeskState }) {
     panel.current?.querySelector('.result')?.scrollIntoView({ block: 'nearest', behavior: isStill() ? 'auto' : 'smooth' });
   }, [attack]);
 
+  // Setup is gone: move focus to the panel, one Tab before its button.
+  useEffect(() => panel.current?.focus({ preventScroll: true }), []);
+
   if (!snapshot || !ids) return null;
 
   const pick = (v: number) => {
@@ -90,7 +93,7 @@ export function Console({ desk }: { desk: DeskState }) {
           <Tank cash={snapshot.cash} held={snapshot.held} price={snapshot.price} />
         </motion.div>
 
-        <motion.div ref={panel} className="sale" initial={{ opacity: 0, y: 40 }} animate={{ opacity: 1, y: 0 }} transition={{ ...SPRING, delay: 0.15 }}>
+        <motion.div ref={panel} tabIndex={-1} className="sale" initial={{ opacity: 0, y: 40 }} animate={{ opacity: 1, y: 0 }} transition={{ ...SPRING, delay: 0.15 }}>
           {(view === SELLER || view === LENDER) && (
             <Sale key={view} desk={desk} selling={view === SELLER} tank={tank} onLent={() => setView(SELLER)} />
           )}

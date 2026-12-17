@@ -18,10 +18,15 @@ export interface Outcome {
   /** What the call returned, bigints as strings. */
   value?: unknown;
   refused?: Reason;
+  /** True when it can no longer land and did not. */
+  expired?: boolean;
 }
 
 /** The steps a person starts from the page. */
 export const ACTION_STEPS = ['deposit', 'exit', 'withdraw'];
+
+/** Those, and the oracle, issuer and admin writes. Not setup or the price heartbeat. */
+export const VISITOR_STEP = /^(deposit|exit|withdraw)$|^(oracle|pool|pause|authorize|claw|rebase|gift-dtf|gift-tusd)-\d+$/;
 
 export interface Saved {
   secrets: Record<string, string>;
@@ -31,6 +36,8 @@ export interface Saved {
   /** At most one unconfirmed transaction per source account. */
   pending: Record<string, Pending>;
   outcome?: Outcome;
+  /** A staged scenario that has not been put back yet. */
+  job?: string;
 }
 
 export interface Store {

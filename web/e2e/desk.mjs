@@ -139,7 +139,7 @@ try {
   log('gift:', JSON.stringify(gift));
   check(gift['DTF at the desk'].join() === '10.0000000,11.0000000', 'gift: raw DTF balance 10 to 11');
   check(Number(gift['TUSD at the desk'][1]) - Number(gift['TUSD at the desk'][0]) > 0.999, 'gift: raw TUSD balance up by 1');
-  for (const row of ['DTF the desk counts', 'TUSD the desk counts', 'Lender credit', 'Payout for 10 DTF']) {
+  for (const row of ['DTF the desk counts', 'TUSD the desk counts', 'Lender credit', 'Estimated payout for 10 DTF']) {
     check(gift[row][0] === gift[row][1], `gift: ${row} unchanged at ${gift[row][0]}`);
   }
   await shot(p, 'gift');

@@ -32,6 +32,8 @@ export function createRoles(sandbox: Sandbox, desk: Desk) {
   const authorize = (flag: boolean) =>
     call(step('authorize'), 'assetIssuer', ids.dtf, 'set_authorized', addr(ids.desk), bool(flag));
   const clawback = () => call(step('claw'), 'assetIssuer', ids.dtf, 'clawback', addr(ids.desk), i128(CLAWBACK));
+  /** The admin accepts the current price as the one later moves are measured from. */
+  const rebase = () => call(step('rebase'), 'admin', ids.desk, 'rebase');
   /** Tokens sent straight to the desk, not through it. */
   const give = async () => {
     await call(step('gift-dtf'), 'seller', ids.dtf, 'transfer', addr(G('seller')), addr(ids.desk), i128(GIFT));
@@ -80,7 +82,7 @@ export function createRoles(sandbox: Sandbox, desk: Desk) {
     }
   }
 
-  return { run, healthy, setPrice, setPool, pause, authorize, clawback, give, stopFeed, startFeed };
+  return { run, healthy, setPrice, setPool, pause, authorize, clawback, give, rebase, stopFeed, startFeed };
 }
 
 export type Roles = ReturnType<typeof createRoles>;

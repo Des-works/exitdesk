@@ -28,7 +28,7 @@ export async function open(browser, options = {}, url = APP) {
   return page;
 }
 
-export const shot = (page, name, options) => page.screenshot({ path: `${SHOTS}/b-${name}.png`, ...options });
+export const shot = (page, name, options) => page.screenshot({ path: `${SHOTS}/${process.env.PREFIX ?? 'b'}-${name}.png`, ...options });
 export const sideways = (page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 
 /** Waits until no control says it is working. */

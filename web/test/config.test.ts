@@ -7,9 +7,9 @@ import { configScVal, contractAddress } from '../src/chain/sandbox.ts';
 const file = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const plain = (o: object) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, String(v)]));
 
-it('matches config/testnet.json apart from max_age', () => {
+it('matches config/testnet.json apart from three browser values', () => {
   const repo = JSON.parse(file('../../config/testnet.json'));
-  expect(plain(DESK_CFG)).toEqual(plain({ ...repo.cfg, max_age: 90 }));
+  expect(plain(DESK_CFG)).toEqual(plain({ ...repo.cfg, max_age: 90, epoch_cap: 1000000000, max_held: 500000000 }));
   expect(plain(MARKET)).toEqual(plain(repo.market));
 });
 

@@ -78,7 +78,7 @@ export function startFlow(canvas: HTMLCanvasElement) {
     if (isStill()) {
       dim = dimTo;
       draw();
-    } else frame = requestAnimationFrame(tick);
+    } else if (!document.hidden) frame = requestAnimationFrame(tick);
   };
   addEventListener('resize', size);
   canvas.addEventListener('webglcontextlost', () => {
@@ -88,6 +88,7 @@ export function startFlow(canvas: HTMLCanvasElement) {
   size();
   canvas.classList.add('in');
   onStillChange(run);
+  document.addEventListener('visibilitychange', run);
   run();
   return {
     dim(to: number) {

@@ -4,12 +4,13 @@
 import {
   Account, BASE_FEE, Keypair, Transaction, TransactionBuilder, rpc, scValToNative, xdr,
 } from '@stellar/stellar-sdk';
-import { PASSPHRASE, retry, server, sleep } from './net.ts';
+import { PASSPHRASE, ledgerTime, retry, server, sleep } from './net.ts';
 import { Refusal, decodeEvents, type Contracts, type Reason } from './errors.ts';
-import { ACTION_STEPS, type Outcome, type Pending, type Store } from './store.ts';
+import { ACTION_STEPS, VISITOR_STEP, type Outcome, type Pending, type Store } from './store.ts';
 
 const FEE = String(Number(BASE_FEE) * 100);
 const TIMEOUT = 60; // seconds a signed transaction stays valid
+const SKEW = 10; // the lower bound is set this far back, for an RPC node a ledger behind
 
 export interface Sent {
   hash: string;
@@ -31,6 +32,9 @@ const plain = (v: unknown): unknown =>
 
 export type Notice = (waiting: boolean) => void;
 
+/** How a stored transaction ended. */
+export type Settled = { step: string; sent?: Sent; expired?: boolean; refused?: Reason };
+
 export function createSender(store: Store, known: () => Contracts, onWaiting: Notice = () => {}) {
   const queues = new Map<string, Promise<unknown>>();
 
@@ -51,8 +55,9 @@ export function createSender(store: Store, known: () => Contracts, onWaiting: No
     found: rpc.Api.GetMissingTransactionResponse,
   ): Promise<boolean> {
     if (!(Number(found.latestLedgerCloseTime) > p.maxTime)) return false;
-    // The history kept by the RPC covers the whole time the envelope was valid.
-    if (Number(found.oldestLedgerCloseTime) <= p.maxTime - TIMEOUT) return true;
+    // The history kept by the RPC reaches back to the envelope's signed lower
+    // bound, so it would have the transaction if any ledger had taken it.
+    if (Number(found.oldestLedgerCloseTime) <= Number(envelope.timeBounds!.minTime)) return true;
     // It does not: only an unused sequence number proves nothing happened.
     const account = await server.getAccount(address);
     return BigInt(account.sequenceNumber()) < BigInt(envelope.sequence);
@@ -63,7 +68,12 @@ export function createSender(store: Store, known: () => Contracts, onWaiting: No
     // The outcome and the end of the wait are stored in one write.
     const done = (outcome?: Omit<Outcome, 'step'>) => {
       delete store.data.pending[address];
-      if (outcome && ACTION_STEPS.includes(p.step)) store.data.outcome = { step: p.step, ...outcome };
+      // A success is kept for the actions that have a receipt. A failure or an
+      // expiry is kept for anything the visitor started.
+      const failed = !!outcome && (!!outcome.refused || !!outcome.expired);
+      if (outcome && (ACTION_STEPS.includes(p.step) || (failed && VISITOR_STEP.test(p.step)))) {
+        store.data.outcome = { step: p.step, ...outcome };
+      }
       store.save();
       onWaiting(false);
     };
@@ -100,7 +110,7 @@ export function createSender(store: Store, known: () => Contracts, onWaiting: No
           // Not in a ledger yet. After a while send the same envelope again,
           // unless its time bound has passed.
           if (await hasExpired(address, p, envelope, found)) {
-            done();
+            done({ expired: true });
             return 'expired';
           }
           if (Date.now() - submitted > 12_000 && !(Number(found.latestLedgerCloseTime) > p.maxTime)) {
@@ -119,16 +129,16 @@ export function createSender(store: Store, known: () => Contracts, onWaiting: No
     }
   }
 
-  /** Finishes anything left from before a reload. Returns the steps that landed. */
-  async function reconcile(address: string): Promise<{ step: string; sent: Sent } | undefined> {
+  /** Looks up anything left unconfirmed. Throws if it still cannot be settled. */
+  async function reconcile(address: string): Promise<Settled | undefined> {
     const p = store.data.pending[address];
     if (!p) return undefined;
     onWaiting(true);
     try {
       const sent = await settle(address, p, false);
-      return sent === 'expired' ? undefined : { step: p.step, sent };
+      return sent === 'expired' ? { step: p.step, expired: true } : { step: p.step, sent };
     } catch (e) {
-      if (e instanceof Refusal) return undefined; // it failed: nothing changed
+      if (e instanceof Refusal) return { step: p.step, refused: e.reason }; // nothing changed
       throw e;
     }
   }
@@ -137,15 +147,18 @@ export function createSender(store: Store, known: () => Contracts, onWaiting: No
     const address = request.source.publicKey();
     return queued(address, async () => {
       const earlier = await reconcile(address);
-      if (earlier?.step === request.step) return earlier.sent;
+      if (earlier?.sent && earlier.step === request.step) return earlier.sent;
 
       const account = await retry(() => server.getAccount(address));
+      // Both time bounds come from the ledger clock, not the browser's.
+      const now = await ledgerTime();
       const builder = new TransactionBuilder(new Account(address, account.sequenceNumber()), {
         fee: FEE, // per operation: the builder multiplies it
         networkPassphrase: PASSPHRASE,
+        timebounds: { minTime: now - SKEW, maxTime: now + TIMEOUT },
       });
       for (const op of request.operations) builder.addOperation(op);
-      let tx = builder.setTimeout(TIMEOUT).build();
+      let tx = builder.build();
 
       if (request.operations.some((op) => op.body.type === 'invokeHostFunction')) {
         const sim = await retry(() => server.simulateTransaction(tx));

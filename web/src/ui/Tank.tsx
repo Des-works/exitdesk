@@ -3,7 +3,7 @@
 import { animate } from 'motion';
 import { useEffect, useRef } from 'react';
 import { short, toNumber } from '../format.ts';
-import { LIQUID, isStill, onStillChange, whileSeen } from '../motion.ts';
+import { LIQUID, isStill, whileSeen } from '../motion.ts';
 import { Lens } from './Glass.tsx';
 
 /** Dollars of value the tank holds. The desk's deposit cap is 50. */
@@ -11,11 +11,15 @@ const CAPACITY = 60;
 
 export function Tank({ cash, held, price }: { cash: bigint; held: bigint; price: bigint }) {
   const svg = useRef<SVGSVGElement>(null);
-  const frost = useRef<HTMLDivElement>(null);
   const dollars = useRef<HTMLDivElement>(null);
+  const frost = useRef<HTMLDivElement>(null);
   const level = useRef({ cash: 0, shares: 0 });
   const paint = useRef(() => {});
+  /** Ends a level change that is running, at its target. */
+  const finish = useRef(() => {});
   const looping = useRef(false);
+  /** False once the tank is known to be off screen, hidden or still. */
+  const moves = useRef(true);
   const shareValue = (held * price) / 100_000_000n;
 
   useEffect(() => {
@@ -24,8 +28,8 @@ export function Tank({ cash, held, price }: { cash: bigint; held: bigint; price:
     let width = 0;
     let height = 0;
     let frame = 0;
-    let labelTop = 0;
     let shown = false;
+    let label = [0, 0];
     const surface = (y: number, phase: number, amp: number) =>
       Array.from({ length: 25 }, (_, i) => `${((width * i) / 24).toFixed(1)} ${(y + Math.sin((i / 24) * 7 + phase) * amp).toFixed(1)}`);
     paint.current = () => {
@@ -39,8 +43,8 @@ export function Tank({ cash, held, price }: { cash: bigint; held: bigint; price:
       cashLine.setAttribute('d', cash > 0.01 ? `M${c.join('L')}` : '');
       shareLine.setAttribute('d', s ? `M${s.join('L')}` : '');
       if (!!s !== shown) frost.current!.style.display = (shown = !!s) ? 'block' : 'none';
-      // White text would vanish on the white shares: give it a dark backing.
-      dollars.current!.classList.toggle('backed', !!s && yc > labelTop - 2);
+      // The bright water line behind the dollar label would swallow it.
+      dollars.current!.classList.toggle('backed', cash > 0.01 && yc > label[0] + 4 && yc < label[1] - 4);
       if (s) frost.current!.style.clipPath = `path('M${s.join('L')}L${[...c].reverse().join('L')}Z')`;
     };
     const loop = () => {
@@ -50,7 +54,8 @@ export function Tank({ cash, held, price }: { cash: bigint; held: bigint; price:
     const resize = new ResizeObserver(() => {
       width = el.clientWidth;
       height = el.clientHeight;
-      labelTop = dollars.current!.offsetTop;
+      const d = dollars.current!;
+      label = [d.offsetTop, d.offsetTop + d.offsetHeight];
       paint.current();
     });
     resize.observe(el);
@@ -58,8 +63,12 @@ export function Tank({ cash, held, price }: { cash: bigint; held: bigint; price:
     const off = whileSeen(el, (moving) => {
       cancelAnimationFrame(frame);
       looping.current = moving;
+      moves.current = moving;
       if (moving) frame = requestAnimationFrame(loop);
-      else paint.current();
+      else {
+        finish.current();
+        paint.current();
+      }
     });
     return () => {
       cancelAnimationFrame(frame);
@@ -71,7 +80,8 @@ export function Tank({ cash, held, price }: { cash: bigint; held: bigint; price:
   useEffect(() => {
     const from = { ...level.current };
     const to = { cash: toNumber(cash), shares: toNumber(shareValue) };
-    if (isStill()) {
+    // Nobody to see it move: settle in one paint.
+    if (isStill() || !moves.current) {
       level.current = to;
       paint.current();
       return;
@@ -83,15 +93,12 @@ export function Tank({ cash, held, price }: { cash: bigint; held: bigint; price:
         if (!looping.current) paint.current(); // the ripple loop paints otherwise
       },
     });
-    // Motion turned off mid way: jump to the new level.
-    const off = onStillChange(() => {
-      if (!isStill()) return;
+    finish.current = () => {
       controls.stop();
       level.current = to;
-      paint.current();
-    });
+    };
     return () => {
-      off();
+      finish.current = () => {};
       controls.stop();
     };
   }, [cash, shareValue]);
@@ -107,7 +114,7 @@ export function Tank({ cash, held, price }: { cash: bigint; held: bigint; price:
             <stop offset="1" style={{ stopColor: 'color-mix(in srgb,var(--blue) 55%,var(--navy))' }} />
           </linearGradient>
         </defs>
-        <path fill="none" stroke="#fff" strokeWidth="1" />
+        <path fill="none" stroke="#fff" strokeWidth="2" />
         <path fill="url(#usd)" />
         <path fill="none" stroke="#fff" strokeOpacity=".85" strokeWidth="1" />
       </svg>

@@ -35,10 +35,13 @@ whileSeen(lens, (moving) => {
 });
 
 if (!isStill()) {
+  const sub = $('.sub');
   const intro = [
     animate(lens, { scale: [0.92, 1], filter: ['blur(22px)', 'blur(0px)'], opacity: [0, 1] }, { type: 'spring', duration: 0.9, bounce: 0.25 }),
     ...[...document.querySelectorAll('h1 .wd')].map((w, i) => animate(w, { y: [34, 0], opacity: [0, 1] }, { ...SPRING, delay: 0.15 + i * 0.04 })),
-    ...[...document.querySelectorAll('.sub, #launch, .under')].map((el, i) => animate(el, { y: [18, 0], opacity: [0, 1] }, { ...SPRING, delay: 0.4 + i * 0.07 })),
+    // The sub line only rises: fading it in would hold back the largest paint.
+    ...[...document.querySelectorAll('.sub, #launch, .under')].map((el, i) =>
+      animate(el, el === sub ? { y: [18, 0] } : { y: [18, 0], opacity: [0, 1] }, { ...SPRING, delay: 0.4 + i * 0.07 })),
   ];
   // Motion turned off during the entrance: jump to where it ends.
   const off = onStillChange(() => isStill() && intro.forEach((a) => a.complete()));
@@ -84,9 +87,14 @@ async function open(resume: boolean) {
     return;
   }
   if (!resume && !isStill()) {
-    animate($('.copy'), { y: -30, opacity: 0 }, SPRING);
-    animate(lens, { scale: 1.12, opacity: 0 }, SPRING);
+    const leaving = [
+      animate($('.copy'), { y: -30, opacity: 0 }, SPRING),
+      animate(lens, { scale: 1.12, opacity: 0 }, SPRING),
+    ];
+    // Motion paused during the transition: jump to where it ends.
+    const off = onStillChange(() => isStill() && leaving.forEach((a) => a.complete()));
     await new Promise((ok) => setTimeout(ok, 330));
+    off();
   }
   breathing?.stop();
   hero.hidden = true;
@@ -95,8 +103,14 @@ async function open(resume: boolean) {
   app.mount($('#app'));
 }
 
-// Fetch the desk's code once the hero is up, so launching does not wait for it.
-setTimeout(() => load().catch(() => {}), 1500);
+// Fetch the desk's code at the first sign of a visitor, so launching does not
+// wait for it and the first paint does not either.
+const warm = ['pointermove', 'pointerdown', 'keydown', 'scroll'];
+const preload = () => {
+  warm.forEach((e) => removeEventListener(e, preload));
+  load().catch(() => {});
+};
+warm.forEach((e) => addEventListener(e, preload, { passive: true }));
 
 launch.onclick = () => open(false);
 // A desk launched in this tab is picked up again after a reload.

@@ -1,6 +1,6 @@
 // Twelve ways to try to break the desk, and what it did about each.
 import { motion } from 'motion/react';
-import { ATTACKS } from '../chain/attacks.ts';
+import { ATTACKS, GROUPS } from '../chain/attacks.ts';
 import { txUrl } from '../chain/net.ts';
 import { CLAWBACK } from '../chain/roles.ts';
 import { exact } from '../format.ts';
@@ -17,27 +17,32 @@ export function Break({ desk }: { desk: DeskState }) {
   return (
     <>
       <p className="saleTop">{lent ? 'Each one is staged on your desk.' : 'Lend first'}</p>
-      <div className="tiles">
-        {ATTACKS.map((a) => {
-          // A clawback needs shares on the desk, so it needs a sale first.
-          const needsSale = a.id === 'claw' && (snapshot!.deskShares < CLAWBACK || snapshot!.held < CLAWBACK);
-          return (
-            <button
-              key={a.id}
-              type="button"
-              data-id={a.id}
-              className={`tile glass ${tried[a.id] ? 'held' : ''}`}
-              disabled={!lent || needsSale || (!!busy && busy !== a.id)}
-              aria-busy={busy === a.id}
-              onClick={() => !busy && desk.breakIt(a.id)}
-            >
-              {a.label}
-              {needsSale && lent && <small>Sell first</small>}
-              {tried[a.id] && <span className="sr">done</span>}
-            </button>
-          );
-        })}
-      </div>
+      {GROUPS.map((group) => (
+        <div key={group} className="group" role="group" aria-label={group}>
+          <p className="groupName" aria-hidden="true">{group}</p>
+          <div className="tiles four">
+            {ATTACKS.filter((a) => a.group === group).map((a) => {
+              // A clawback needs shares on the desk, so it needs a sale first.
+              const needsSale = a.id === 'claw' && (snapshot!.deskShares < CLAWBACK || snapshot!.held < CLAWBACK);
+              return (
+                <button
+                  key={a.id}
+                  type="button"
+                  data-id={a.id}
+                  className={`tile glass ${tried[a.id] ? 'held' : ''}`}
+                  disabled={!lent || needsSale || !!desk.unresolved || (!!busy && busy !== a.id)}
+                  aria-busy={busy === a.id}
+                  onClick={() => !busy && desk.breakIt(a.id)}
+                >
+                  {a.label}
+                  {needsSale && lent && <small>Sell first</small>}
+                  {tried[a.id] && <span className="sr">done</span>}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
 
       <div className="result" role="status">
         {running && <p className="progressLine">{waiting ? 'Waiting for confirmation' : progress ?? running.label}</p>}

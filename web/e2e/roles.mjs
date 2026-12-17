@@ -76,6 +76,39 @@ try {
   await audit('issuer');
   await shot(p, 'issuer-clawed');
 
+  // ---------- a reload in the middle of a staged item ----------
+  const steps = p.getByRole('navigation', { name: 'Steps' });
+  await steps.getByRole('button', { name: 'Break it' }).click();
+  await p.locator('[data-id=paused]').click();
+  await p.waitForFunction(() => Object.values(JSON.parse(sessionStorage.getItem('exitdesk.sandbox.v1')).pending)
+    .some((x) => x.step.startsWith('pause-')), null, { timeout: 60_000, polling: 50 });
+  await p.reload();
+  await p.locator('.view-console .tank').waitFor({ timeout: 300_000 });
+  await role('Issuer');
+  check((await text('.status-word')) === 'Open', 'reload mid "Desk paused": the pause is looked up and undone');
+  check((await p.evaluate(() => {
+    const d = JSON.parse(sessionStorage.getItem('exitdesk.sandbox.v1'));
+    return !d.job && Object.keys(d.pending).length === 0;
+  })), 'reload mid "Desk paused": nothing is left unfinished');
+
+  // ---------- a gift after a clawback that is not booked yet ----------
+  await steps.getByRole('button', { name: 'Break it' }).click();
+  await p.locator('[data-id=gift]').click();
+  await settled(p);
+  check((await text('.result .small')).includes('filled part of that gap'), `gift after clawback: ${await text('.result .small')}`);
+
+  // ---------- a second sale, then a third after the desk runs low ----------
+  await role('Seller');
+  await press('Sell 10 DTF');
+  await p.locator('.sale .receipt', { hasText: 'Sold 10 DTF' }).waitFor({ timeout: 180_000 });
+  log('second sale:', await text('.sale .receipt'));
+  await steps.getByRole('button', { name: 'Break it' }).click();
+  await p.locator('[data-id=freeze]').click();
+  await settled(p);
+  check((await text('.result .refusal')) === 'Refused: Frozen', `freeze on a low desk: ${await text('.result .small')}`);
+  check((await text('.result .receipt')).startsWith('Sold 10 DTF'), `third sale, after lending again: ${await text('.result .receipt')}`);
+  await shot(p, 'freeze-topup');
+
   log('layout findings:', layout.length ? JSON.stringify(layout, null, 1) : 'none');
   log('page errors and warnings:', errors.length ? errors : 'none');
   check(!errors.length && !layout.length, 'clean run');

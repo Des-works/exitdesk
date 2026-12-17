@@ -4,9 +4,9 @@
 import {
   Account, BASE_FEE, Keypair, Transaction, TransactionBuilder, rpc, scValToNative, xdr,
 } from '@stellar/stellar-sdk';
-import { PASSPHRASE, ledgerTime, retry, server, sleep } from './net.ts';
-import { Refusal, decodeEvents, type Contracts } from './errors.ts';
-import type { Pending, Store } from './store.ts';
+import { PASSPHRASE, retry, server, sleep } from './net.ts';
+import { Refusal, decodeEvents, type Contracts, type Reason } from './errors.ts';
+import { ACTION_STEPS, type Outcome, type Pending, type Store } from './store.ts';
 
 const FEE = String(Number(BASE_FEE) * 100);
 const TIMEOUT = 60; // seconds a signed transaction stays valid
@@ -25,6 +25,10 @@ export interface Request {
   signers?: Keypair[];
 }
 
+/** Bigints cannot be stored as JSON. */
+const plain = (v: unknown): unknown =>
+  typeof v === 'bigint' ? String(v) : Array.isArray(v) ? v.map(plain) : v;
+
 export type Notice = (waiting: boolean) => void;
 
 export function createSender(store: Store, known: () => Contracts, onWaiting: Notice = () => {}) {
@@ -36,10 +40,30 @@ export function createSender(store: Store, known: () => Contracts, onWaiting: No
     return next;
   }
 
+  /**
+   * True only when the envelope can no longer land and did not. A lookup answers
+   * with the ledger it has read up to, so both facts come from one answer.
+   */
+  async function hasExpired(
+    address: string,
+    p: Pending,
+    envelope: Transaction,
+    found: rpc.Api.GetMissingTransactionResponse,
+  ): Promise<boolean> {
+    if (!(Number(found.latestLedgerCloseTime) > p.maxTime)) return false;
+    // The history kept by the RPC covers the whole time the envelope was valid.
+    if (Number(found.oldestLedgerCloseTime) <= p.maxTime - TIMEOUT) return true;
+    // It does not: only an unused sequence number proves nothing happened.
+    const account = await server.getAccount(address);
+    return BigInt(account.sequenceNumber()) < BigInt(envelope.sequence);
+  }
+
   /** Follows a stored transaction to its end. Sending the same envelope again is harmless. */
   async function settle(address: string, p: Pending, fresh: boolean): Promise<Sent | 'expired'> {
-    const done = () => {
+    // The outcome and the end of the wait are stored in one write.
+    const done = (outcome?: Omit<Outcome, 'step'>) => {
       delete store.data.pending[address];
+      if (outcome && ACTION_STEPS.includes(p.step)) store.data.outcome = { step: p.step, ...outcome };
       store.save();
       onWaiting(false);
     };
@@ -55,30 +79,31 @@ export function createSender(store: Store, known: () => Contracts, onWaiting: No
           const answer = await server.sendTransaction(envelope);
           if (answer.status === 'TRY_AGAIN_LATER') submit = true;
           else if (answer.status === 'ERROR' && fresh && !submitted) {
-            done();
-            const code = answer.errorResult?.result.type ?? 'rejected';
-            throw new Refusal({ origin: 'network', name: code }, undefined, p.step);
+            const reason: Reason = { origin: 'network', name: answer.errorResult?.result.type ?? 'rejected' };
+            done({ refused: reason });
+            throw new Refusal(reason, undefined, p.step);
           }
           submitted = Date.now();
         } else {
           const found = await server.getTransaction(p.hash);
           if (found.status === rpc.Api.GetTransactionStatus.SUCCESS) {
-            done();
-            return { hash: p.hash, value: found.returnValue ? scValToNative(found.returnValue) : undefined };
+            const value = found.returnValue ? scValToNative(found.returnValue) : undefined;
+            done({ hash: p.hash, value: plain(value) });
+            return { hash: p.hash, value };
           }
           if (found.status === rpc.Api.GetTransactionStatus.FAILED) {
-            done();
             const reason = decodeEvents(found.diagnosticEventsXdr ?? [], known())
               ?? { origin: 'network' as const, name: 'transaction failed' };
+            done({ hash: p.hash, refused: reason });
             throw new Refusal(reason, p.hash);
           }
-          // Not in a ledger yet. Look again; after a while send the same
-          // envelope again. Once its time bound has passed it never will be.
-          if (Date.now() - submitted > 12_000) {
-            if ((await ledgerTime()) > p.maxTime + 10) {
-              done();
-              return 'expired';
-            }
+          // Not in a ledger yet. After a while send the same envelope again,
+          // unless its time bound has passed.
+          if (await hasExpired(address, p, envelope, found)) {
+            done();
+            return 'expired';
+          }
+          if (Date.now() - submitted > 12_000 && !(Number(found.latestLedgerCloseTime) > p.maxTime)) {
             submit = true;
           }
         }
@@ -116,7 +141,7 @@ export function createSender(store: Store, known: () => Contracts, onWaiting: No
 
       const account = await retry(() => server.getAccount(address));
       const builder = new TransactionBuilder(new Account(address, account.sequenceNumber()), {
-        fee: String(Number(FEE) * request.operations.length),
+        fee: FEE, // per operation: the builder multiplies it
         networkPassphrase: PASSPHRASE,
       });
       for (const op of request.operations) builder.addOperation(op);

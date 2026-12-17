@@ -144,7 +144,7 @@ export function createSandbox(store: Store, onWaiting: Notice = () => {}) {
     signers: [keys.assetIssuer, keys.usdIssuer, keys.seller, keys.lp],
     operations: [
       ...([['oracle', '500'], ['assetIssuer', '100'], ['usdIssuer', '100'], ['seller', '100'], ['lp', '100']] as const)
-        .map(([role, startingBalance]) => Operation.createAccount({ destination: G(role), startingBalance })),
+        .map(([role, startingBalance]) => Operation.createAccount({ source: G('admin'), destination: G(role), startingBalance })),
       // Flags go on before any trustline exists.
       Operation.setOptions({
         source: G('assetIssuer'),

@@ -24,7 +24,10 @@ function interrupted() {
   return openStore(storage); // as after a reload
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 it('takes the outcome of a transaction that landed, and sends nothing', async () => {
   const store = interrupted();
@@ -45,14 +48,56 @@ it('sends the same envelope again when the network has not seen it', async () =>
   const store = interrupted();
   const stored = store.data.pending[source.publicKey()].xdr;
   vi.spyOn(server, 'getTransaction')
-    .mockResolvedValueOnce({ status: 'NOT_FOUND' } as never)
+    .mockResolvedValueOnce({ status: 'NOT_FOUND', latestLedgerCloseTime: 0 } as never)
     .mockResolvedValue({ status: 'SUCCESS' } as never);
-  vi.spyOn(server, 'getLatestLedger').mockResolvedValue({ closeTime: '0' } as never);
+  vi.useFakeTimers({ now: Date.now() });
   const send = vi.spyOn(server, 'sendTransaction').mockResolvedValue({ status: 'PENDING' } as never);
 
-  const landed = await createSender(store, () => ({ tokens: [] })).reconcile(source.publicKey());
+  const waiting = createSender(store, () => ({ tokens: [] })).reconcile(source.publicKey());
+  await vi.advanceTimersByTimeAsync(20_000);
+  const landed = await waiting;
 
   expect(landed?.step).toBe('deposit');
   expect(send).toHaveBeenCalledOnce();
   expect((send.mock.calls[0][0] as { toXDR(): string }).toXDR()).toBe(stored);
+});
+
+const missing = (latest: number, oldest: number) =>
+  ({ status: 'NOT_FOUND', latestLedgerCloseTime: latest, oldestLedgerCloseTime: oldest }) as never;
+
+it('keeps the outcome of an action, so a reload can show it', async () => {
+  const store = interrupted();
+  vi.spyOn(server, 'getTransaction').mockResolvedValue({ status: 'SUCCESS' } as never);
+
+  await createSender(store, () => ({ tokens: [] })).reconcile(source.publicKey());
+
+  expect(store.data.outcome).toEqual({ step: 'deposit', hash: 'ab', value: undefined });
+});
+
+it('drops an envelope once the lookup has read past its time bound', async () => {
+  const store = interrupted();
+  const { maxTime } = store.data.pending[source.publicKey()];
+  vi.spyOn(server, 'getTransaction').mockResolvedValue(missing(maxTime + 1, maxTime - 3600));
+
+  const landed = await createSender(store, () => ({ tokens: [] })).reconcile(source.publicKey());
+
+  expect(landed).toBeUndefined();
+  expect(store.data.pending).toEqual({});
+});
+
+it('stays pending when history is short and the sequence number was used', async () => {
+  const store = interrupted();
+  const { maxTime } = store.data.pending[source.publicKey()];
+  vi.spyOn(server, 'getTransaction').mockResolvedValue(missing(maxTime + 1, maxTime + 1));
+  vi.spyOn(server, 'getAccount').mockResolvedValue(new Account(source.publicKey(), '2') as never);
+  const send = vi.spyOn(server, 'sendTransaction');
+  vi.useFakeTimers({ now: Date.now() });
+
+  const waiting = createSender(store, () => ({ tokens: [] })).reconcile(source.publicKey());
+  const failed = expect(waiting).rejects.toThrow('The network did not answer');
+  await vi.advanceTimersByTimeAsync(160_000);
+  await failed;
+
+  expect(Object.keys(store.data.pending)).toHaveLength(1);
+  expect(send).not.toHaveBeenCalled();
 });

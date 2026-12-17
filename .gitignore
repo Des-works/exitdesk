@@ -10,3 +10,5 @@ target/
 .stellar/
 .soroban/
 test_snapshots/
+node_modules/
+web/dist/

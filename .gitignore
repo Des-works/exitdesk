@@ -12,3 +12,4 @@ target/
 test_snapshots/
 node_modules/
 web/dist/
+web/test-output/

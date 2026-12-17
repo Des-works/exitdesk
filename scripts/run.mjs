@@ -1,5 +1,5 @@
 // ExitDesk on testnet, from fresh keys, using the committed build in wasm/.
-// Usage: npm run demo
+// Usage: npm run demo, npm run attack
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -31,7 +31,7 @@ function expect(label, actual, wanted) {
 const NO_CONNECTION = /client error \(Connect\)|Could not resolve host/;
 const HASH = /(?:transaction(?: hash is)?:?\s+|\/tx\/)([0-9a-f]{64})/gi;
 
-function stellar(args) {
+function runCli(args) {
   const [cmd, argv] =
     process.platform === 'win32'
       ? ['wsl', ['-e', 'bash', '-lc', 'exec "$HOME/.local/bin/stellar" "$@"', '_', ...args]]
@@ -40,14 +40,21 @@ function stellar(args) {
     const r = spawnSync(cmd, argv, { cwd: ROOT, encoding: 'utf8', maxBuffer: 64e6 });
     if (r.error) throw r.error;
     const hashes = [...new Set([...r.stderr.matchAll(HASH)].map((m) => m[1]))];
-    if (r.status === 0) return { out: r.stdout.trim(), hashes };
     if (attempt < 8 && hashes.length === 0 && NO_CONNECTION.test(r.stderr)) {
       log(`      connection failed, retry ${attempt}: ${args.slice(0, 3).join(' ')}`);
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);
       continue;
     }
-    throw new Error(`stellar ${args.join(' ')} failed (exit ${r.status}):\n${r.stderr}\n${r.stdout}`);
+    return { status: r.status, out: r.stdout.trim(), err: r.stderr, hashes };
   }
+}
+
+function stellar(args) {
+  const r = runCli(args);
+  if (r.status !== 0) {
+    throw new Error(`stellar ${args.join(' ')} failed (exit ${r.status}):\n${r.err}\n${r.out}`);
+  }
+  return r;
 }
 
 // ---- transactions and fees ----
@@ -110,12 +117,14 @@ function wasmFile(name) {
   return { path, sha };
 }
 
-async function demo() {
-  const run = `demo${Date.now().toString(36)}`;
+// Fresh identities, both assets, mock market, desk and allowlist. `priceTs` gives
+// the timestamp of the first oracle reading, the one the desk starts from.
+async function setup({ prefix, extraRoles = [], sellerDtf, priceTs }) {
+  const run = `${prefix}${Date.now().toString(36)}`;
   log(`== fresh testnet identities ${run}-*`);
   const K = {};
   const G = {};
-  for (const role of ['asset-issuer', 'usd-issuer', 'admin', 'seller', 'lp']) {
+  for (const role of ['asset-issuer', 'usd-issuer', 'admin', 'seller', 'lp', ...extraRoles]) {
     const name = `${run}-${role}`;
     stellar(['keys', 'generate', name]);
     stellar(['keys', 'fund', name, ...NET]);
@@ -148,26 +157,28 @@ async function demo() {
     await send(`authorize ${who} DTF`, ['tx', 'new', 'set-trustline-flags', '--source-account', assetIssuer,
       '--trustor', G[who], '--asset', DTF, '--set-authorize', ...NET]);
   }
-  await call('mint 10 DTF to seller', dtf, assetIssuer, 'mint', '--to', G.seller, '--amount', '100000000');
+  await call(`mint ${Number(sellerDtf) / 1e7} DTF to seller`, dtf, assetIssuer, 'mint', '--to', G.seller, '--amount', sellerDtf);
   await call('mint 30 TUSD to lp', tusd, usdIssuer, 'mint', '--to', G.lp, '--amount', '300000000');
 
   log('== contracts');
-  const deploy = async (label, wasm, args) => {
+  const upload = async (label, wasm) => {
     // optimize=false uploads the committed bytes unchanged, so the hash is the sha256.
     const hash = await send(`upload ${label} wasm`,
       ['contract', 'upload', '--wasm', wasm.path, '--optimize=false', '--source-account', admin, ...NET],
       { maySkip: true });
     expect(`${label} wasm hash on testnet`, hash, wasm.sha);
-    return send(`deploy ${label}`,
-      ['contract', 'deploy', '--wasm-hash', hash, '--source-account', admin, ...NET, '--', ...args]);
   };
+  const deploy = (label, wasm, args) => send(`deploy ${label}`,
+    ['contract', 'deploy', '--wasm-hash', wasm.sha, '--source-account', admin, ...NET, '--', ...args]);
 
+  await upload('mock-market', marketWasm);
+  await upload('exit-desk', deskWasm);
   const market = await deploy('mock-market', marketWasm,
     ['--admin', G.admin, '--asset', dtf, '--usdc', tusd]);
   const { price, reserve_asset, reserve_usdc } = CONFIG.market;
-  const ts = Math.floor(Date.now() / 1000) - 60;
-  await call('set price', market, admin, 'set_price', '--price', price, '--ts', String(ts));
   await call('set reserves', market, admin, 'set_reserves', '--r_asset', reserve_asset, '--r_usdc', reserve_usdc);
+  const ts = await priceTs();
+  await call('set price', market, admin, 'set_price', '--price', price, '--ts', String(ts));
 
   const desk = await deploy('exit-desk', deskWasm, ['--admin', G.admin, '--usdc', tusd, '--asset', dtf,
     '--oracle', market, '--pool', market, '--cfg', JSON.stringify(CONFIG.cfg)]);
@@ -193,6 +204,17 @@ async function demo() {
     }
     log(`TTL   ${label}: ${note}`);
   }
+
+  return { K, G, DTF, TUSD, dtf, tusd, market, desk, ts };
+}
+
+async function demo() {
+  const { K, G, dtf, tusd, market, desk } = await setup({
+    prefix: 'demo',
+    sellerDtf: '100000000',
+    priceTs: () => Math.floor(Date.now() / 1000) - 60,
+  });
+  const { admin, seller, lp } = K;
 
   const balance = (token, id) => view(token, admin, 'balance', '--id', id);
   const balances = (title) => {
@@ -250,7 +272,144 @@ async function demo() {
   log('\ndemo passed');
 }
 
-const commands = { demo };
+// ---- attack ----
+
+// The desk's error codes, as in contracts/exit-desk.
+const ERRORS = { 2: 'Paused', 3: 'NotAllowed', 5: 'Expired', 6: 'ExitTooLarge', 7: 'Frozen',
+  9: 'Stale', 11: 'PoolDiverged', 12: 'PriceFell', 13: 'PriceJumped', 14: 'Slippage' };
+
+async function ledgerTime() {
+  const res = await fetch(`${HORIZON}/ledgers?order=desc&limit=1`);
+  if (!res.ok) throw new Error(`ledger time: HTTP ${res.status}`);
+  return Math.floor(Date.parse((await res.json())._embedded.records[0].closed_at) / 1000);
+}
+
+const failed = [];
+let rows = 0;
+
+function row(name, attempt, expected, actual, how) {
+  const ok = expected === actual;
+  rows++;
+  if (!ok) failed.push(name);
+  log(`\nROW   ${name}: ${attempt}`);
+  log(`      expected  ${expected}`);
+  log(`      actual    ${actual}`);
+  log(`      ${how}`);
+  log(`      ${ok ? 'PASS' : 'FAIL'}`);
+}
+
+async function attack() {
+  const maxAge = CONFIG.cfg.max_age;
+  // The first reading is already almost max_age old: the desk accepts it now and
+  // must refuse the very same reading about 90 seconds later.
+  const { K, G, DTF, dtf, tusd, market, desk, ts: firstTs } = await setup({
+    prefix: 'atk',
+    extraRoles: ['stranger'],
+    sellerDtf: '110000000',
+    priceTs: async () => (await ledgerTime()) - maxAge + 90,
+  });
+  const { 'asset-issuer': assetIssuer, 'usd-issuer': usdIssuer, admin, seller, lp, stranger } = K;
+  const { price, reserve_asset, reserve_usdc } = CONFIG.market;
+  const priceAt = (bps) => String((BigInt(price) * BigInt(10_000 + bps)) / 10_000n);
+
+  const balance = (token, id) => view(token, admin, 'balance', '--id', id);
+  const stats = () => view(desk, admin, 'stats');
+  const quote = () => view(desk, seller, 'quote', '--shares', '100000000');
+  const setPrice = async (p) =>
+    call(`set price ${p}`, market, admin, 'set_price', '--price', p, '--ts', String(await ledgerTime()));
+  const setReserves = (usdc) =>
+    call(`set reserves ${usdc} TUSD`, market, admin, 'set_reserves', '--r_asset', reserve_asset, '--r_usdc', usdc);
+
+  // The exit every row tries: 10 DTF, any price, valid for ten minutes.
+  const exitArgs = async ({ who = 'seller', shares = '100000000', min = '0', validFor = 600 } = {}) =>
+    ['exit', '--seller', G[who], '--shares', shares, '--min_usdc_out', min,
+      '--valid_until', String((await ledgerTime()) + validFor)];
+
+  // A refusal is read from simulation only (--send=no): nothing is signed or sent.
+  async function refused(name, attempt, code, opts = {}) {
+    const [fn, ...args] = await exitArgs(opts);
+    const r = runCli(invoke(desk, K[opts.who ?? 'seller'], fn, args, ['--send=no']));
+    const got = r.err.match(/Error\(Contract, #(\d+)\)/)?.[1];
+    let actual = 'accepted';
+    if (r.status !== 0) {
+      if (!got) throw new Error(`${name}: not a contract error:\n${r.err}`);
+      actual = `refused, ${ERRORS[got] ?? 'error'} (#${got})`;
+    }
+    row(name, attempt, `refused, ${ERRORS[code]} (#${code})`, actual, 'SIMULATION ONLY, no transaction, no tx hash');
+  }
+
+  log('\n== attacks');
+  log(`      waiting for the first oracle reading to pass max_age (${maxAge} s)`);
+  while ((await ledgerTime()) <= firstTs + maxAge + 5) await sleep(3000);
+  await refused('stale', `oracle stops updating, the reading the desk started from is now over ${maxAge} s old`, 9);
+
+  await setPrice(price);
+  await call('deposit 30 TUSD', desk, lp, 'deposit',
+    '--lp', G.lp, '--usdc_in', '300000000', '--min_lp_out', '300000000');
+  expect('quote.net on a healthy desk', quote().net, '114770891');
+
+  await setPrice(priceAt(20));
+  await refused('jump', 'oracle price up 20 bps (limit 10)', 13);
+  await setPrice(priceAt(-10));
+  await refused('fall', 'oracle price down 10 bps (limit 5)', 12);
+  await setPrice(price);
+  await setReserves(String((BigInt(reserve_usdc) * 98n) / 100n));
+  await refused('divergence', 'pool spot pushed 2% lower, over 150 bps under the oracle', 11);
+  await setReserves(reserve_usdc);
+
+  await refused('not allowed', 'an account that is not on the allowlist sells', 3, { who: 'stranger' });
+  await refused('expired', 'valid_until is in the past', 5, { validFor: -60 });
+  const { net } = quote();
+  await refused('slippage', 'min_usdc_out one stroop above the quote', 14, { min: String(BigInt(net) + 1n) });
+  await refused('cap', 'sell one stroop more than max_exit (10 DTF)', 6, { shares: '100000001' });
+
+  await call('pause', desk, admin, 'set_paused', '--flag', 'true');
+  await refused('pause', 'sell while the admin has paused the desk', 2);
+  await call('unpause', desk, admin, 'set_paused', '--flag', 'false');
+
+  const marks = () => JSON.stringify({ stats: stats(), lp: view(desk, admin, 'lp_balance', '--addr', G.lp), quote: quote() });
+  const before = marks();
+  await call('donate 1 DTF to desk', dtf, seller, 'transfer',
+    '--from', G.seller, '--to', desk, '--amount', '10000000');
+  await call('donate 1 TUSD to desk', tusd, usdIssuer, 'mint', '--to', desk, '--amount', '10000000');
+  expect('desk TUSD balance', balance(tusd, desk), '310000000');
+  expect('desk DTF balance', balance(dtf, desk), '10000000');
+  row('donation', 'tokens sent straight to the desk, to shift LP credit or price',
+    before, marks(), 'on chain, see the two donate TX lines; stats, LP balance and quote read back');
+
+  await call('freeze desk', dtf, assetIssuer, 'set_authorized', '--id', desk, '--authorize', 'false');
+  await refused('freeze', 'sell while the issuer has frozen the desk', 7);
+
+  await call('unfreeze desk', dtf, assetIssuer, 'set_authorized', '--id', desk, '--authorize', 'true');
+  const paid = await call('exit after unfreeze', desk, seller, ...(await exitArgs({ min: net })));
+  row('unfreeze', 'the same sale after the issuer unfreezes the desk',
+    'accepted, paid 114770891', `accepted, paid ${paid}`, 'on chain, see the exit after unfreeze TX line');
+
+  // Desk now holds 10 DTF it bought and 1 DTF donated. Claw back 5: the donation
+  // and 4 of the bought shares.
+  expect('stats before clawback', stats(), { cash: '185229109', held: '100000000', lp_supply: '300000000', paused: false });
+  await call('clawback 5 DTF from desk', dtf, assetIssuer, 'clawback', '--from', desk, '--amount', '50000000');
+  const seen = stats().held;
+  const out = await call('LP withdraws everything', desk, lp, 'withdraw',
+    '--lp', G.lp, '--lp_in', '300000000', '--min_usdc_out', '185229109');
+  row('clawback', 'issuer claws 5 DTF from the desk, then the LP withdraws everything',
+    'held 60000000, LP gets 185229109 TUSD and 60000000 DTF',
+    `held ${seen}, LP gets ${out[0]} TUSD and ${out[1]} DTF`,
+    'on chain, see the clawback and withdraw TX lines');
+  expect('stats', stats(), { cash: '0', held: '0', lp_supply: '0', paused: false });
+
+  log('\n== summary (testnet)');
+  log(`      DTF          ${DTF}`);
+  log(`      DTF SAC      ${dtf}`);
+  log(`      TUSD SAC     ${tusd}`);
+  log(`      mock-market  ${market}`);
+  log(`      exit-desk    ${desk}`);
+  log(`      fees paid    ${units(totalFee)} XLM`);
+  if (failed.length) throw new Error(`${failed.length} of ${rows} rows failed: ${failed.join(', ')}`);
+  log(`\nattack passed, ${rows} rows`);
+}
+
+const commands = { demo, attack };
 const command = commands[process.argv[2]];
 if (!command) {
   console.error(`usage: node scripts/run.mjs ${Object.keys(commands).join('|')}`);

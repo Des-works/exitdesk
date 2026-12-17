@@ -6,6 +6,7 @@
     "node": ">=22.12"
   },
   "scripts": {
-    "demo": "node scripts/run.mjs demo"
+    "demo": "node scripts/run.mjs demo",
+    "attack": "node scripts/run.mjs attack"
   }
 }

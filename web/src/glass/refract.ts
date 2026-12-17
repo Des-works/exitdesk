@@ -58,7 +58,12 @@ export function refract(el: HTMLElement): () => void {
     const [rim, bend, zoom] = el.dataset.lens!.split(',').map(Number);
     const radius = Math.min(parseFloat(getComputedStyle(el).borderTopLeftRadius), w / 2, h / 2);
     const k = el.classList.contains('lens') ? Math.min(1, Math.min(w, h) / 500) : 1; // a smaller drop bends less
-    const map = lensMap(w, h, radius, Math.min(rim * k, w / 2, h / 2), bend * k, zoom * k);
+    let map: ReturnType<typeof lensMap>;
+    try {
+      map = lensMap(w, h, radius, Math.min(rim * k, w / 2, h / 2), bend * k, zoom * k);
+    } catch {
+      return; // no 2d canvas: the CSS frost stays
+    }
     document.getElementById(id)?.remove();
     document.getElementById('filters')!.insertAdjacentHTML('beforeend',
       `<filter id="${id}" x="0" y="0" width="${w}" height="${h}" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">

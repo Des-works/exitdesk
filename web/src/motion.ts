@@ -24,5 +24,26 @@ export function togglePause() {
 reduced.addEventListener('change', changed);
 changed();
 
+/**
+ * Tells `set` whether `el` should be moving: on screen, in a visible tab, and
+ * motion not off. Ambient loops run only while it says so.
+ */
+export function whileSeen(el: Element, set: (moving: boolean) => void): () => void {
+  let seen = false;
+  const update = () => set(seen && !document.hidden && !isStill());
+  const observer = new IntersectionObserver(([entry]) => {
+    seen = entry.isIntersecting;
+    update();
+  });
+  observer.observe(el);
+  document.addEventListener('visibilitychange', update);
+  const off = onStillChange(update);
+  return () => {
+    observer.disconnect();
+    document.removeEventListener('visibilitychange', update);
+    off();
+  };
+}
+
 export const SPRING = { type: 'spring', stiffness: 260, damping: 28 } as const;
 export const LIQUID = { type: 'spring', stiffness: 55, damping: 12 } as const;

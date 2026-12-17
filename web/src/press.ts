@@ -1,6 +1,6 @@
 // Hover lift and spring squish on the two blue pills.
 import { animate } from 'motion';
-import { SPRING, isStill } from './motion.ts';
+import { SPRING, isStill, onStillChange } from './motion.ts';
 
 export function pill(button: HTMLElement) {
   const label = button.querySelector('span')!;
@@ -19,4 +19,10 @@ export function pill(button: HTMLElement) {
   };
   button.onpointerdown = () => go({ scaleX: 1.04, scaleY: 0.9 });
   button.onpointerup = () => go({ scaleX: 1, scaleY: 1 });
+  // Settle at once if motion is turned off while lifted or squished.
+  return onStillChange(() => {
+    if (!isStill()) return;
+    animate(button, { y: 0, scale: 1, scaleX: 1, scaleY: 1 }, { duration: 0 });
+    animate(label, { scale: 1 }, { duration: 0 });
+  });
 }

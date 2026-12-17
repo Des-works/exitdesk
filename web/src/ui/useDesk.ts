@@ -1,10 +1,13 @@
 // The desk as the page sees it. Every value comes from the sandbox's contracts.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createAttacks, type AttackId, type Attacks, type Outcome as Attack } from '../chain/attacks.ts';
 import { createDesk, type Desk, type Quote, type Snapshot } from '../chain/desk.ts';
 import { Refusal, type Reason } from '../chain/errors.ts';
+import { createRoles, type Action, type Roles } from '../chain/roles.ts';
 import { SETUP_STEPS, createSandbox, type Sandbox, type StepUpdate } from '../chain/sandbox.ts';
-import { openStore } from '../chain/store.ts';
-import { LEND, SELL } from '../config.ts';
+import { ACTION_STEPS, openStore } from '../chain/store.ts';
+import { DESK_CFG, LEND, SELL } from '../config.ts';
+import { ALL, checksFor, type Check } from './checks.ts';
 
 export interface Step {
   label: string;
@@ -17,84 +20,82 @@ export type Receipt =
   | { kind: 'deposit'; hash: string }
   | { kind: 'withdraw'; hash: string; dollars: string; shares: string };
 
-export type Guard = 'age' | 'order' | 'step' | 'pool' | 'limits';
-
-/** One run through the guards: those that passed, then the one that refused. */
-export interface Check {
-  id: number;
-  passed: Guard[];
-  stop?: Guard;
-}
-
 export interface Refused {
   reason: Reason;
   hash?: string;
 }
 
-// The order in which the contract's exit and deposit reach each guard.
-const CHECKS: Guard[] = ['age', 'pool', 'order', 'step', 'limits'];
+export type Kind = 'sell' | 'deposit' | 'withdraw';
+export type Busy = Kind | Action | AttackId | 'confirm';
 
-const GUARD_OF: Record<string, [Guard, string]> = {
-  Stale: ['age', 'Price too old'],
-  PoolDiverged: ['pool', 'Pool drifted away'],
-  PriceFell: ['step', 'Fell too far'],
-  PriceJumped: ['step', 'Jumped too far'],
-  InsufficientCash: ['limits', 'Not enough dollars'],
-  InventoryCap: ['limits', 'Desk is full'],
-  EpochCap: ['limits', 'Daily cap reached'],
-  AssetCap: ['limits', 'Deposit cap reached'],
-  ExitTooLarge: ['limits', 'Sale too large'],
-};
-export const guardOf = (r: Reason) => (r.origin === 'desk' ? GUARD_OF[r.name] : undefined);
+interface Chain {
+  sandbox: Sandbox;
+  desk: Desk;
+  roles: Roles;
+  attacks: Attacks;
+}
 
-const readReceipt = (s: Sandbox): Receipt | undefined => {
-  try {
-    return JSON.parse(s.store.data.done.receipt);
-  } catch {
-    return undefined;
-  }
-};
+/** How the last action ended, as stored with the sandbox. */
+function lastOutcome(sandbox: Sandbox): { receipt?: Receipt; refused?: Refused } {
+  const o = sandbox.store.data.outcome;
+  if (!o) return {};
+  if (o.refused) return { refused: { reason: o.refused, hash: o.hash } };
+  const hash = o.hash!;
+  if (o.step === 'exit') return { receipt: { kind: 'sell', hash, net: String(o.value) } };
+  if (o.step === 'deposit') return { receipt: { kind: 'deposit', hash } };
+  const [dollars, shares] = o.value as [string, string];
+  return { receipt: { kind: 'withdraw', hash, dollars, shares } };
+}
+
+/** A sent action whose end is not known yet. */
+const waitingOn = (sandbox: Sandbox) =>
+  Object.values(sandbox.store.data.pending).some((p) => ACTION_STEPS.includes(p.step));
+
+// Only fields that are safe to print: nothing that could carry a key or an envelope.
+const note = (what: string, e: unknown) =>
+  console.warn(what, e instanceof Error ? `${e.name}: ${e.message.slice(0, 160)}` : typeof e);
 
 export function useDesk() {
   const [steps, setSteps] = useState<Step[]>(() => SETUP_STEPS.map((label) => ({ label, status: 'todo', hashes: [] })));
   const [ready, setReady] = useState(false);
-  const [snapshot, setSnapshot] = useState<Snapshot>();
-  const [quote, setQuote] = useState<Quote>();
-  const [busy, setBusy] = useState<'sell' | 'deposit' | 'withdraw'>();
+  const [view, setView] = useState<{ snapshot: Snapshot; quote?: Quote; quoteRefused?: Reason; readAt: number }>();
+  const [busy, setBusy] = useState<Busy>();
+  const [progress, setProgress] = useState<string>();
   const [waiting, setWaiting] = useState(false);
+  const [unresolved, setUnresolved] = useState(false);
   const [receipt, setReceipt] = useState<Receipt>();
   const [refused, setRefused] = useState<Refused>();
+  const [attack, setAttack] = useState<Attack>();
+  const [tried, setTried] = useState<Partial<Record<AttackId, boolean>>>({});
   const [check, setCheck] = useState<Check>();
   const [error, setError] = useState<string>();
   const [startedAt, setStartedAt] = useState<number>();
-  const ref = useRef<{ sandbox: Sandbox; desk: Desk } | undefined>(undefined);
+  const [feedOn, setFeedOn] = useState(true);
+  const ref = useRef<Chain | undefined>(undefined);
   const running = useRef(false);
-
-  // Stored at once, shown once the desk has been read again.
-  const remember = useCallback((r: Receipt) => {
-    const { store } = ref.current!.sandbox;
-    store.data.done.receipt = JSON.stringify(r);
-    store.save();
-  }, []);
+  const beating = useRef<Promise<void> | undefined>(undefined);
 
   const refresh = useCallback(async () => {
     const { desk } = ref.current!;
-    const next = await desk.snapshot();
-    let q: Quote | undefined;
-    try {
-      q = await desk.quote(SELL);
-    } catch (e) {
-      if (!(e instanceof Refusal)) throw e;
-    }
-    setSnapshot(next);
-    setQuote(q);
+    const [snapshot, q] = await Promise.all([desk.snapshot(), desk.tryQuote(SELL)]);
+    setView({ snapshot, quote: q.quote, quoteRefused: q.refused, readAt: Date.now() });
+    setFeedOn(desk.feedOn());
   }, []);
 
   const say = useCallback((e: unknown) => {
-    console.error(e);
+    note('desk request failed', e);
     setError(e instanceof Error && /^(Friendbot|The network)/.test(e.message)
       ? e.message
       : 'The network did not answer. Nothing was sent twice. Try again.');
+  }, []);
+
+  /** Shows what is stored about the last action. */
+  const restore = useCallback(() => {
+    const { sandbox } = ref.current!;
+    const last = lastOutcome(sandbox);
+    setReceipt(last.receipt);
+    setRefused(last.refused);
+    setUnresolved(waitingOn(sandbox));
   }, []);
 
   const start = useCallback(async () => {
@@ -104,20 +105,26 @@ export function useDesk() {
     try {
       if (!ref.current) {
         const sandbox = createSandbox(openStore(sessionStorage), setWaiting);
-        ref.current = { sandbox, desk: createDesk(sandbox) };
+        const desk = createDesk(sandbox);
+        const roles = createRoles(sandbox, desk);
+        ref.current = { sandbox, desk, roles, attacks: createAttacks(sandbox, desk, roles) };
       }
       const { sandbox, desk } = ref.current;
       // Kept with the sandbox, so the time shown includes any reload.
       sandbox.store.data.done.startedAt ??= String(Date.now());
       sandbox.store.save();
       setStartedAt(Number(sandbox.store.data.done.startedAt));
-      setReceipt(readReceipt(sandbox));
       await sandbox.setup((u: StepUpdate) =>
         setSteps((all) => all.map((s, i) => (i === u.index ? { ...s, status: u.status, hashes: u.hashes } : s))));
       // Finish what a reload may have interrupted, then read the desk.
-      for (const key of Object.values(sandbox.keys)) await sandbox.sender.reconcile(key.publicKey());
+      for (const key of Object.values(sandbox.keys)) {
+        // One that cannot be settled now stays stored and is shown as waiting.
+        await sandbox.sender.reconcile(key.publicKey()).catch((e) => note('still waiting', e));
+      }
+      setWaiting(false);
       await desk.freshPrice();
       await refresh();
+      restore();
       setReady(true);
     } catch (e) {
       setSteps((all) => all.map((s) => (s.status === 'running' ? { ...s, status: 'failed' } : s)));
@@ -125,27 +132,27 @@ export function useDesk() {
     } finally {
       running.current = false;
     }
-  }, [refresh, say]);
+  }, [refresh, restore, say]);
 
   useEffect(() => {
     start();
   }, [start]);
 
-  // Keep the stand in oracle publishing while someone is here.
+  // Keep the stand in oracle publishing while someone is here and nothing else runs.
   useEffect(() => {
     if (!ready) return;
     let seen = Date.now();
     const touch = () => (seen = Date.now());
-    const beat = async () => {
-      if (document.hidden || Date.now() - seen > 15 * 60_000) return;
+    const beat = () => {
+      if (beating.current || running.current || document.hidden || Date.now() - seen > 15 * 60_000) return;
       const { desk, sandbox } = ref.current!;
-      try {
+      beating.current = (async () => {
         const before = sandbox.store.data.done.priceTs;
         await desk.freshPrice();
         if (before !== sandbox.store.data.done.priceTs) await refresh();
-      } catch (e) {
-        console.warn('price refresh failed', e);
-      }
+      })()
+        .catch((e) => note('price refresh failed', e))
+        .finally(() => (beating.current = undefined));
     };
     const events = ['pointerdown', 'keydown', 'pointermove'];
     events.forEach((e) => addEventListener(e, touch, { passive: true }));
@@ -158,61 +165,94 @@ export function useDesk() {
     };
   }, [ready, refresh]);
 
-  const act = useCallback(async (kind: 'sell' | 'deposit' | 'withdraw') => {
-    if (running.current) return false;
-    running.current = true;
-    setBusy(kind);
+  const clear = useCallback(() => {
     setError(undefined);
     setRefused(undefined);
     setCheck(undefined);
-    const { desk } = ref.current!;
+    setAttack(undefined);
+  }, []);
+
+  /** Holds the desk for one job: no other control and no heartbeat meanwhile. */
+  const hold = useCallback(async (what: Busy, job: (chain: Chain) => Promise<void>) => {
+    if (running.current) return false;
+    running.current = true;
+    setBusy(what);
+    clear();
     try {
-      if (kind === 'sell') {
-        await desk.freshPrice();
-        // Never sell without a minimum: it is the quote on screen, or a new one.
-        const { net } = quote ?? (await desk.quote(SELL));
-        const sold = await desk.sell(SELL, net);
-        remember({ kind, hash: sold.hash, net: String(sold.net) });
-      } else if (kind === 'deposit') {
-        const sent = await desk.deposit(LEND);
-        remember({ kind, hash: sent.hash });
-      } else {
-        const out = await desk.withdraw();
-        remember({ kind, hash: out.hash, dollars: String(out.dollars), shares: String(out.shares) });
-      }
-      // Withdraw reads no price, so no guard runs.
-      if (kind !== 'withdraw') setCheck({ id: Date.now(), passed: CHECKS });
-      await refresh().catch(say);
-      setReceipt(readReceipt(ref.current!.sandbox));
+      await beating.current;
+      await job(ref.current!);
       return true;
     } catch (e) {
       if (e instanceof Refusal) {
-        const guard = guardOf(e.reason)?.[0];
         setRefused({ reason: e.reason, hash: e.hash });
-        if (guard) setCheck({ id: Date.now(), passed: CHECKS.slice(0, CHECKS.indexOf(guard)), stop: guard });
+        const proof = checksFor(e.reason);
+        if (proof) setCheck({ id: Date.now(), ...proof });
       } else {
         say(e);
       }
       return false;
     } finally {
+      await refresh().catch(say);
+      // The receipt appears with the figures that follow from it, not before.
+      setReceipt(lastOutcome(ref.current!.sandbox).receipt);
+      setUnresolved(waitingOn(ref.current!.sandbox));
       running.current = false;
       setBusy(undefined);
+      setProgress(undefined);
       setWaiting(false);
     }
-  }, [quote, refresh, remember, say]);
+  }, [clear, refresh, say]);
 
-  const clearRefusal = useCallback(() => {
-    setRefused(undefined);
-    setCheck(undefined);
-  }, []);
+  const act = useCallback((kind: Kind) => hold(kind, async ({ desk }) => {
+    if (kind === 'sell') {
+      // Only ever at the estimate on screen, as the minimum.
+      if (!view?.quote) return;
+      await desk.sell(SELL, view.quote.net);
+    } else if (kind === 'deposit') {
+      await desk.deposit(LEND);
+    } else {
+      await desk.withdraw();
+    }
+    // Withdraw reads no price, so no guard runs.
+    if (kind !== 'withdraw') setCheck({ id: Date.now(), passed: ALL });
+  }), [hold, view]);
+
+  /** An oracle, issuer or admin button. */
+  const role = useCallback((action: Action) => hold(action, async ({ roles }) => {
+    await roles.run(action);
+  }), [hold]);
+
+  const breakIt = useCallback((id: AttackId) => hold(id, async ({ attacks }) => {
+    const out = await attacks.run(id, setProgress);
+    setAttack(out);
+    setTried((all) => ({ ...all, [id]: out.held }));
+    const proof = out.reason && checksFor(out.reason, out.oldPrice);
+    if (proof) setCheck({ id: Date.now(), ...proof });
+  }), [hold]);
+
+  /** Only looks up what was already sent. Nothing new is built. */
+  const confirm = useCallback(() => hold('confirm', async ({ sandbox }) => {
+    for (const [address, p] of Object.entries(sandbox.store.data.pending)) {
+      if (ACTION_STEPS.includes(p.step)) await sandbox.sender.reconcile(address);
+    }
+    restore();
+  }), [hold, restore]);
 
   const startOver = useCallback(() => {
     openStore(sessionStorage).clear();
     location.reload();
   }, []);
 
+  /** Seconds before the price is too old, counted on from the last read. */
+  const expiresIn = () => (view
+    ? Math.max(0, Number(DESK_CFG.max_age) - view.snapshot.priceAge - Math.floor((Date.now() - view.readAt) / 1000))
+    : 0);
+
   return {
-    steps, ready, snapshot, quote, busy, waiting, receipt, refused, check, error, startedAt,
-    ids: ref.current?.sandbox.ids, start, act, clearRefusal, startOver,
+    steps, ready, busy, progress, waiting, unresolved, receipt, refused, attack, tried, check, error, startedAt, feedOn,
+    snapshot: view?.snapshot, quote: view?.quote, quoteRefused: view?.quoteRefused,
+    ids: ref.current?.sandbox.ids, expiresIn, start, act, role, breakIt, confirm, clear, startOver,
   };
 }
+
+export type DeskState = ReturnType<typeof useDesk>;

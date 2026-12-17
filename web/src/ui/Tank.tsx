@@ -2,21 +2,21 @@
 // price. Repainted while on screen, and only on change when motion is off.
 import { animate } from 'motion';
 import { useEffect, useRef } from 'react';
-import { MARKET } from '../config.ts';
 import { short, toNumber } from '../format.ts';
-import { LIQUID, isStill, onStillChange } from '../motion.ts';
+import { LIQUID, isStill, onStillChange, whileSeen } from '../motion.ts';
 import { Lens } from './Glass.tsx';
 
 /** Dollars of value the tank holds. The desk's deposit cap is 50. */
 const CAPACITY = 60;
 
-export function Tank({ cash, held }: { cash: bigint; held: bigint }) {
+export function Tank({ cash, held, price }: { cash: bigint; held: bigint; price: bigint }) {
   const svg = useRef<SVGSVGElement>(null);
   const frost = useRef<HTMLDivElement>(null);
   const dollars = useRef<HTMLDivElement>(null);
   const level = useRef({ cash: 0, shares: 0 });
   const paint = useRef(() => {});
-  const shareValue = (held * MARKET.price) / 100_000_000n;
+  const looping = useRef(false);
+  const shareValue = (held * price) / 100_000_000n;
 
   useEffect(() => {
     const el = svg.current!;
@@ -24,6 +24,8 @@ export function Tank({ cash, held }: { cash: bigint; held: bigint }) {
     let width = 0;
     let height = 0;
     let frame = 0;
+    let labelTop = 0;
+    let shown = false;
     const surface = (y: number, phase: number, amp: number) =>
       Array.from({ length: 25 }, (_, i) => `${((width * i) / 24).toFixed(1)} ${(y + Math.sin((i / 24) * 7 + phase) * amp).toFixed(1)}`);
     paint.current = () => {
@@ -36,29 +38,29 @@ export function Tank({ cash, held }: { cash: bigint; held: bigint }) {
       fill.setAttribute('d', cash > 0.01 ? `M${c.join('L')}V${height}H0Z` : '');
       cashLine.setAttribute('d', cash > 0.01 ? `M${c.join('L')}` : '');
       shareLine.setAttribute('d', s ? `M${s.join('L')}` : '');
-      frost.current!.style.display = s ? 'block' : 'none';
+      if (!!s !== shown) frost.current!.style.display = (shown = !!s) ? 'block' : 'none';
       // White text would vanish on the white shares: give it a dark backing.
-      const label = dollars.current!;
-      label.classList.toggle('backed', !!s && yc > label.offsetTop - 2);
+      dollars.current!.classList.toggle('backed', !!s && yc > labelTop - 2);
       if (s) frost.current!.style.clipPath = `path('M${s.join('L')}L${[...c].reverse().join('L')}Z')`;
     };
     const loop = () => {
       paint.current();
       frame = requestAnimationFrame(loop);
     };
-    const run = () => {
-      cancelAnimationFrame(frame);
-      if (isStill()) paint.current();
-      else frame = requestAnimationFrame(loop);
-    };
     const resize = new ResizeObserver(() => {
       width = el.clientWidth;
       height = el.clientHeight;
+      labelTop = dollars.current!.offsetTop;
       paint.current();
     });
     resize.observe(el);
-    const off = onStillChange(run);
-    run();
+    // The surface only ripples while the tank is on screen and motion is on.
+    const off = whileSeen(el, (moving) => {
+      cancelAnimationFrame(frame);
+      looping.current = moving;
+      if (moving) frame = requestAnimationFrame(loop);
+      else paint.current();
+    });
     return () => {
       cancelAnimationFrame(frame);
       resize.disconnect();
@@ -78,10 +80,20 @@ export function Tank({ cash, held }: { cash: bigint; held: bigint }) {
       ...LIQUID,
       onUpdate: (k) => {
         level.current = { cash: from.cash + (to.cash - from.cash) * k, shares: from.shares + (to.shares - from.shares) * k };
-        paint.current();
+        if (!looping.current) paint.current(); // the ripple loop paints otherwise
       },
     });
-    return () => controls.stop();
+    // Motion turned off mid way: jump to the new level.
+    const off = onStillChange(() => {
+      if (!isStill()) return;
+      controls.stop();
+      level.current = to;
+      paint.current();
+    });
+    return () => {
+      off();
+      controls.stop();
+    };
   }, [cash, shareValue]);
 
   return (

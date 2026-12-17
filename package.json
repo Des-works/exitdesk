@@ -1,0 +1,11 @@
+{
+  "name": "exitdesk",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "demo": "node scripts/run.mjs demo"
+  }
+}

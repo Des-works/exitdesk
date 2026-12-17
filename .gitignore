@@ -1,0 +1,12 @@
+CLAUDE.md
+AGENTS.md
+lanes/
+loop/
+_notes/
+START-LANES.cmd
+.claude/
+.env
+target/
+.stellar/
+.soroban/
+test_snapshots/

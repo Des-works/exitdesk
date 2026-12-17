@@ -61,13 +61,32 @@ export function createDesk(sandbox: Sandbox) {
   /** Indicative: it skips the pause, the allowlist and the caps. */
   const quote = (shares: bigint) => read<Quote>(ids.desk, 'quote', i128(shares));
 
+  /** Age in seconds of the reading the oracle holds now, as the chain has it. */
+  async function priceAge(): Promise<number> {
+    const feed = xdr.ScVal.scvVec([xdr.ScVal.scvSymbol('Stellar'), addr(ids.dtf)]);
+    const reading = await read<{ price: bigint; timestamp: bigint }>(ids.market, 'lastprice', feed);
+    sandbox.store.data.done.priceTs = String(reading.timestamp);
+    sandbox.store.save();
+    return (await ledgerTime()) - Number(reading.timestamp);
+  }
+
   /** Keeps the stand in oracle no older than the desk accepts. */
   let refreshing: Promise<unknown> | undefined;
   async function freshPrice(maxAge = REFRESH_AFTER): Promise<void> {
-    const age = (await ledgerTime()) - Number(sandbox.store.data.done.priceTs ?? 0);
-    if (age <= maxAge) return;
-    refreshing ??= sandbox.setPrice('heartbeat', MARKET.price).finally(() => (refreshing = undefined));
+    if ((await priceAge()) <= maxAge) return;
+    refreshing ??= publish(maxAge).finally(() => (refreshing = undefined));
     await refreshing;
+  }
+
+  async function publish(maxAge: number) {
+    try {
+      await sandbox.setPrice('heartbeat', MARKET.price);
+    } catch (e) {
+      // Another tab of this desk may have published first. If not, try once more:
+      // a transaction that expired can safely be built again.
+      if ((await priceAge()) <= maxAge) return;
+      await sandbox.setPrice('heartbeat', MARKET.price);
+    }
   }
 
   async function deposit(usdc: bigint) {

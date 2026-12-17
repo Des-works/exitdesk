@@ -102,7 +102,9 @@ export function createSandbox(store: Store, onWaiting: Notice = () => {}) {
   /** Publishes a price with the latest ledger time. */
   async function setPrice(step: string, price: bigint = MARKET.price) {
     const ts = await ledgerTime();
-    const sent = await call(step, 'oracle', ids.market, 'set_price', i128(price), u64(BigInt(ts)));
+    // A later price is a new intent: only the setup step 'price' is resumed by name.
+    const name = step === 'price' ? step : `${step}-${ts}`;
+    const sent = await call(name, 'oracle', ids.market, 'set_price', i128(price), u64(BigInt(ts)));
     data.done.priceTs = String(ts);
     store.save();
     return sent;

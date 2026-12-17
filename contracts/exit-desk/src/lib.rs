@@ -8,7 +8,7 @@ use soroban_sdk::{
     contract, contractclient, contracterror, contractevent, contractimpl, contracttype,
     symbol_short,
     token::{StellarAssetClient, TokenClient},
-    Address, Env, IntoVal, Symbol, TryFromVal, Val, Vec,
+    Address, Env, IntoVal, Symbol, TryFromVal, Val, Vec, I256,
 };
 
 /// Price scale: 10^8.
@@ -321,8 +321,8 @@ impl ExitDesk {
 
         let held = sync(&env);
         let m = read(&env, &cfg)?;
-        order(&env, &m)?;
-        step(&env, &cfg, &m)?;
+        let last = order(&env, &m)?;
+        step(&cfg, &last, &m)?;
         let cash: i128 = get(&env, &Key::Cash);
         let q = price(&cfg, &m, cash, held, shares)?;
 
@@ -381,8 +381,8 @@ impl ExitDesk {
 
         let held = sync(&env);
         let m = read(&env, &cfg)?;
-        order(&env, &m)?;
-        step(&env, &cfg, &m)?;
+        let last = order(&env, &m)?;
+        step(&cfg, &last, &m)?;
         let cash: i128 = get(&env, &Key::Cash);
         let supply: i128 = get(&env, &Key::LpSupply);
         let assets = cash + held * m.p / S;
@@ -391,7 +391,7 @@ impl ExitDesk {
         } else if assets == 0 {
             return Err(Error::PoolWipedOut);
         } else {
-            usdc_in * supply / assets
+            mul_div(&env, usdc_in, supply, assets)?
         };
         if assets + usdc_in > cfg.max_assets {
             return Err(Error::AssetCap);
@@ -437,8 +437,8 @@ impl ExitDesk {
         let held = sync(&env);
         let cash: i128 = get(&env, &Key::Cash);
         let supply: i128 = get(&env, &Key::LpSupply);
-        let c = cash * lp_in / supply;
-        let a = held * lp_in / supply;
+        let c = mul_div(&env, cash, lp_in, supply)?;
+        let a = mul_div(&env, held, lp_in, supply)?;
         if c < min_usdc_out {
             return Err(Error::Slippage);
         }
@@ -470,8 +470,8 @@ impl ExitDesk {
         }
         let cfg: Config = get(&env, &Key::Cfg);
         let m = read(&env, &cfg)?;
-        order(&env, &m)?;
-        step(&env, &cfg, &m)?;
+        let last = order(&env, &m)?;
+        step(&cfg, &last, &m)?;
         price(&cfg, &m, get(&env, &Key::Cash), seen_held(&env), shares)
     }
 
@@ -559,7 +559,7 @@ fn read(env: &Env, cfg: &Config) -> Result<Market, Error> {
     if r_asset == 0 || r_usdc == 0 {
         return Err(Error::BadPool);
     }
-    let spot = (r_usdc * S as u128 / r_asset) as i128;
+    let spot = i128::try_from(r_usdc * S as u128 / r_asset).map_err(|_| Error::BadPool)?;
     if spot <= 0 {
         return Err(Error::BadPool);
     }
@@ -578,18 +578,17 @@ fn read(env: &Env, cfg: &Config) -> Result<Market, Error> {
 }
 
 /// ORDER: a reading may not be older than, or contradict, the last one.
-fn order(env: &Env, m: &Market) -> Result<(), Error> {
+fn order(env: &Env, m: &Market) -> Result<Last, Error> {
     let last: Last = get(env, &Key::Last);
     if m.ts < last.ts || (m.ts == last.ts && m.p != last.price) {
         return Err(Error::Stale);
     }
-    Ok(())
+    Ok(last)
 }
 
-/// STEP: the price may only move a little since the last reading. Run after
-/// ORDER, so the timestamp is not older than the last one.
-fn step(env: &Env, cfg: &Config, m: &Market) -> Result<(), Error> {
-    let last: Last = get(env, &Key::Last);
+/// STEP: the price may only move a little since the last reading. `last` comes
+/// from ORDER, so the timestamp of `m` is not older.
+fn step(cfg: &Config, last: &Last, m: &Market) -> Result<(), Error> {
     let days = i128::from((m.ts - last.ts) / 86_400);
     let rise = i128::from(cfg.max_rise_bps) + i128::from(cfg.rise_bps_per_day) * days;
     if m.p * BPS < last.price * (BPS - i128::from(cfg.max_fall_bps)) {
@@ -621,6 +620,17 @@ fn price(cfg: &Config, m: &Market, cash: i128, held: i128, shares: i128) -> Resu
         fee,
         net: gross - fee,
     })
+}
+
+/// floor(a * b / d) for non negative a and b and positive d. The product is
+/// taken in 256 bits, since LP supply can be large. Refused if the result does
+/// not fit.
+fn mul_div(env: &Env, a: i128, b: i128, d: i128) -> Result<i128, Error> {
+    I256::from_i128(env, a)
+        .mul(&I256::from_i128(env, b))
+        .div(&I256::from_i128(env, d))
+        .to_i128()
+        .ok_or(Error::BadAmount)
 }
 
 /// Division rounding up, for a >= 0 and b > 0.

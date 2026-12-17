@@ -32,7 +32,8 @@ enum F {
     Tokens,
     Decimals,
     Base,
-    Broken,
+    OracleDown,
+    PoolDown,
 }
 
 #[contract]
@@ -41,7 +42,7 @@ struct Feed;
 #[contractimpl]
 impl Feed {
     pub fn lastprice(env: Env, asset: Asset) -> Option<PriceData> {
-        Self::fail_if_broken(&env);
+        Self::fail_if(&env, F::OracleDown);
         if env.storage().instance().get(&F::Priced) != Some(asset) {
             return None;
         }
@@ -57,14 +58,14 @@ impl Feed {
         env.storage().instance().get(&F::Tokens).unwrap()
     }
     pub fn get_reserves(env: Env) -> Vec<u128> {
-        Self::fail_if_broken(&env);
+        Self::fail_if(&env, F::PoolDown);
         env.storage().instance().get(&F::Reserves).unwrap()
     }
 }
 
 impl Feed {
-    fn fail_if_broken(env: &Env) {
-        if env.storage().instance().has(&F::Broken) {
+    fn fail_if(env: &Env, flag: F) {
+        if env.storage().instance().has(&flag) {
             panic!("feed is down");
         }
     }
@@ -738,7 +739,8 @@ fn direct_transfers_create_no_credit() {
 #[test]
 fn withdraw_needs_no_oracle_pool_allowlist_or_unpause() {
     let t = T::opened();
-    t.w.feed_set(F::Broken, &true);
+    t.w.feed_set(F::OracleDown, &true);
+    t.w.feed_set(F::PoolDown, &true);
     t.w.env.ledger().set_timestamp(NOW + 1_000_000);
     t.client().set_paused(&true);
     t.client().set_allowed(&t.lp1, &false);
@@ -749,7 +751,7 @@ fn withdraw_needs_no_oracle_pool_allowlist_or_unpause() {
 #[test]
 fn failing_oracle_or_pool_aborts_the_call() {
     let t = T::opened();
-    t.w.feed_set(F::Broken, &true);
+    t.w.feed_set(F::OracleDown, &true);
     t.fails(|| t.client().try_exit(&t.seller, &ONE, &0, &u64::MAX).is_err());
     t.fails(|| t.client().try_deposit(&t.lp1, &ONE, &0).is_err());
     t.fails(|| t.client().try_rebase().is_err());
@@ -903,6 +905,100 @@ fn deposit_after_clawback_prices_on_reduced_assets() {
     // Booked: the next call reports no second loss.
     t.client().exit(&t.seller, &ONE, &0, &u64::MAX);
     assert_eq!(t.desk_events().events().len(), 1);
+}
+
+// SYNC runs before READ, so a failing pool must undo the booked loss too.
+#[test]
+fn failing_pool_after_clawback_rolls_back_the_loss() {
+    let t = T::opened();
+    t.sac().clawback(&t.desk, &40_000_000);
+    t.w.feed_set(F::PoolDown, &true);
+
+    let before = t.snapshot();
+    assert!(t.client().try_exit(&t.seller, &ONE, &0, &u64::MAX).is_err());
+    assert_eq!(t.desk_events().events().len(), 0);
+    assert_eq!(t.snapshot(), before);
+
+    t.w.env.as_contract(&t.w.feed, || {
+        t.w.env.storage().instance().remove(&F::PoolDown)
+    });
+    t.client().exit(&t.seller, &ONE, &0, &u64::MAX);
+    let events = t.desk_events();
+    assert_eq!(events.events().len(), 2); // one loss, one exit
+    assert_eq!(
+        events.events()[0],
+        Loss { amount: 40_000_000 }.to_xdr(&t.w.env, &t.desk)
+    );
+}
+
+// ---- large LP supply ----
+
+/// Cash left after the fixture exit from this deposit is one stroop.
+const DUST_DEPOSIT: i128 = 114_425_370;
+
+/// Exit 10 in a fresh epoch, leaving `DUST_DEPOSIT - NET_ALL` = 1 stroop of cash.
+fn exit_nearly_all_cash(t: &T, day: u64) {
+    let now = NOW + day * 86_400;
+    t.w.env.ledger().set_timestamp(now);
+    t.w.set_price(P, now);
+    assert_eq!(t.exit(100_000_000), DUST_DEPOSIT - 1);
+}
+
+/// Three rounds of exit, clawback and re-deposit. Each multiplies the LP supply
+/// by about 10^8, until supply times cash no longer fits in an i128.
+fn huge_supply() -> (T, i128) {
+    let t = T::new();
+    let mut supply = t.deposit(&t.lp1, DUST_DEPOSIT);
+    for day in 0..3 {
+        exit_nearly_all_cash(&t, day);
+        t.sac().clawback(&t.desk, &100_000_000);
+        supply += t.deposit(&t.lp1, DUST_DEPOSIT - 1);
+    }
+    assert_eq!(supply, DUST_DEPOSIT.pow(4));
+    assert!(supply.checked_mul(DUST_DEPOSIT).is_none());
+    (t, supply)
+}
+
+#[test]
+fn huge_supply_full_withdrawal_pays_all_cash() {
+    let (t, supply) = huge_supply();
+    assert_eq!(t.withdraw(&t.lp1, supply), (DUST_DEPOSIT, 0));
+}
+
+#[test]
+fn huge_supply_full_withdrawal_pays_all_shares() {
+    let (t, supply) = huge_supply();
+    exit_nearly_all_cash(&t, 3);
+    assert_eq!(t.withdraw(&t.lp1, supply), (1, 100_000_000));
+}
+
+#[test]
+fn huge_supply_deposit_succeeds() {
+    let (t, supply) = huge_supply();
+    // usdc_in * supply overflows i128, the quotient does not.
+    let usdc_in = DUST_DEPOSIT - 1;
+    let lp_out = supply / DUST_DEPOSIT * usdc_in;
+    assert_eq!(t.deposit(&t.lp1, usdc_in), lp_out);
+    assert_eq!(
+        t.withdraw(&t.lp1, supply + lp_out),
+        (DUST_DEPOSIT + usdc_in, 0)
+    );
+}
+
+#[test]
+fn deposit_is_refused_when_lp_out_does_not_fit() {
+    let (t, _) = huge_supply();
+    exit_nearly_all_cash(&t, 3);
+    t.sac().clawback(&t.desk, &100_000_000);
+    // One stroop of cash backs the whole supply.
+    t.refused(Error::BadAmount, || t.try_deposit(DUST_DEPOSIT - 1));
+}
+
+#[test]
+fn spot_above_i128_is_a_bad_pool() {
+    let t = T::opened();
+    t.w.set_reserves(1, i128::MAX as u128 / S as u128 + 1);
+    assert_eq!(t.quote_err(), Some(Error::BadPool));
 }
 
 // ---- invariant 14: real auth entries ----

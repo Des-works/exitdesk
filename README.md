@@ -10,9 +10,35 @@ Liquidity providers (LPs) supply the USDC. The desk holds the shares it buys. An
 
 This proves a mechanism, not a better price. In a one time mainnet read on 17 Dec 2026, selling 10 USDY straight to the Aquarius pool paid about 25 bps more than this desk would have. No command here reproduces that read.
 
+## Try it in your browser
+
+The page in `web/` gives each visitor a private desk on testnet. It makes throwaway keys in the browser, funds one account from friendbot and deploys the two committed wasm files by hash. Setup usually takes one to two minutes.
+
+```
+cd web
+npm ci
+npm run dev
+```
+
+Then:
+
+1. Lend 30 TUSD.
+2. Sell 10 DTF.
+3. Break it. Twelve buttons stage an old price, price moves, a pushed pool, a stranger, a late order, a high minimum, a large sale, a pause, a donation, a clawback and a freeze. Refused sales are simulated, so nothing is sent for them.
+
+You can also act as the oracle and as the issuer. The keys live in this browser tab only. "Start over" under Details throws them away.
+
+The section "Mainnet reference data" reads the RedStone USDY price and the Aquarius reserves from a public mainnet RPC. It is not a bid. No desk is deployed on mainnet.
+
+The browser desk uses the settings in `config/testnet.json` except `max_age`, which is 90 seconds, so that an old price can be shown live.
+
+Tests: `npm test`. With Playwright browsers installed, `npm run build` and then `npm run e2e`, `npm run e2e:roles` or `npm run smoke` drive the page on real testnet.
+
 ## How to run
 
-You need Node 22.12 or newer, Stellar CLI 30.0.1 and an internet connection. Rust is only needed to rebuild. There are no npm packages to install.
+The command line demo needs no page.
+
+You need Node 22.12 or newer, Stellar CLI 30.0.1 and an internet connection. Rust is only needed to rebuild. There are no npm packages to install for the command line demo.
 
 ```
 npm run demo
@@ -61,7 +87,7 @@ Mocked:
 | Oracle | `mock-market`, price set by the demo admin | RedStone [`CBMGLKUQZVSAIL5CPDDAWSUY7MAKXISHMOZEVLMBUWBMFGHRJSR4WYRF`](https://stellar.expert/explorer/public/contract/CBMGLKUQZVSAIL5CPDDAWSUY7MAKXISHMOZEVLMBUWBMFGHRJSR4WYRF) |
 | Pool | `mock-market`, reserves set by the demo admin | Aquarius [`CAFHLHGZXOVNCGFJ7DOXL7JDNMBCEZKDI3LS5NRQH3GXC7CSIMQZHUSM`](https://stellar.expert/explorer/public/contract/CAFHLHGZXOVNCGFJ7DOXL7JDNMBCEZKDI3LS5NRQH3GXC7CSIMQZHUSM) |
 
-The sellers, LPs and issuers are demo keys. There is no partnership with any issuer, no share redemption with an issuer and no web page.
+The sellers, LPs and issuers are demo keys. There is no partnership with any issuer and no share redemption with an issuer.
 
 ## Limits
 

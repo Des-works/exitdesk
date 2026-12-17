@@ -11,7 +11,9 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "e2e": "node e2e/sale.mjs"
+    "e2e": "node e2e/desk.mjs",
+    "e2e:roles": "node e2e/roles.mjs",
+    "smoke": "node e2e/smoke.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "5.3.1",

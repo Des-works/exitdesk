@@ -327,7 +327,7 @@ async function attack() {
 
   // A refusal is read from simulation only (--send=no): nothing is signed or sent.
   async function refused(name, attempt, code, opts = {}) {
-    const [fn, ...args] = await exitArgs(opts);
+    const [fn, ...args] = opts.args ?? (await exitArgs(opts));
     const r = runCli(invoke(desk, K[opts.who ?? 'seller'], fn, args, ['--send=no']));
     const got = r.err.match(/Error\(Contract, #(\d+)\)/)?.[1];
     let actual = 'accepted';
@@ -340,7 +340,12 @@ async function attack() {
 
   log('\n== attacks');
   log(`      waiting for the first oracle reading to pass max_age (${maxAge} s)`);
-  while ((await ledgerTime()) <= firstTs + maxAge + 5) await sleep(3000);
+  const target = firstTs + maxAge + 5;
+  const deadline = Date.now() + 5 * 60_000;
+  for (let seen = await ledgerTime(); seen <= target; seen = await ledgerTime()) {
+    if (Date.now() > deadline) throw new Error(`stale: ledger time ${seen} has not passed ${target} after 5 minutes`);
+    await sleep(3000);
+  }
   await refused('stale', `oracle stops updating, the reading the desk started from is now over ${maxAge} s old`, 9);
 
   await setPrice(price);
@@ -378,10 +383,12 @@ async function attack() {
     before, marks(), 'on chain, see the two donate TX lines; stats, LP balance and quote read back');
 
   await call('freeze desk', dtf, assetIssuer, 'set_authorized', '--id', desk, '--authorize', 'false');
-  await refused('freeze', 'sell while the issuer has frozen the desk', 7);
+  // Built once: the sale refused while frozen is the one sent after unfreeze.
+  const sale = await exitArgs({ min: net });
+  await refused('freeze', 'sell while the issuer has frozen the desk', 7, { args: sale });
 
   await call('unfreeze desk', dtf, assetIssuer, 'set_authorized', '--id', desk, '--authorize', 'true');
-  const paid = await call('exit after unfreeze', desk, seller, ...(await exitArgs({ min: net })));
+  const paid = await call('exit after unfreeze', desk, seller, ...sale);
   row('unfreeze', 'the same sale after the issuer unfreezes the desk',
     'accepted, paid 114770891', `accepted, paid ${paid}`, 'on chain, see the exit after unfreeze TX line');
 
@@ -390,11 +397,14 @@ async function attack() {
   expect('stats before clawback', stats(), { cash: '185229109', held: '100000000', lp_supply: '300000000', paused: false });
   await call('clawback 5 DTF from desk', dtf, assetIssuer, 'clawback', '--from', desk, '--amount', '50000000');
   const seen = stats().held;
+  const lpBalances = () => [balance(tusd, G.lp), balance(dtf, G.lp)].map(BigInt);
+  const [tusdBefore, dtfBefore] = lpBalances();
   const out = await call('LP withdraws everything', desk, lp, 'withdraw',
     '--lp', G.lp, '--lp_in', '300000000', '--min_usdc_out', '185229109');
+  const [tusdAfter, dtfAfter] = lpBalances();
   row('clawback', 'issuer claws 5 DTF from the desk, then the LP withdraws everything',
-    'held 60000000, LP gets 185229109 TUSD and 60000000 DTF',
-    `held ${seen}, LP gets ${out[0]} TUSD and ${out[1]} DTF`,
+    'held 60000000, LP gets 185229109 TUSD and 60000000 DTF, LP balances up by 185229109 and 60000000',
+    `held ${seen}, LP gets ${out[0]} TUSD and ${out[1]} DTF, LP balances up by ${tusdAfter - tusdBefore} and ${dtfAfter - dtfBefore}`,
     'on chain, see the clawback and withdraw TX lines');
   expect('stats', stats(), { cash: '0', held: '0', lp_supply: '0', paused: false });
 

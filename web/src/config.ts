@@ -40,3 +40,12 @@ export const LEND = 300000000n; // 30 TUSD
 export const SELL = 100000000n; // 10 DTF
 /** Republish the oracle price once it is this old, in seconds. */
 export const REFRESH_AFTER = 45;
+
+/** The real mode addresses listed in the README, read and never written. */
+export const MAINNET = {
+  rpcs: ['https://mainnet.sorobanrpc.com', 'https://rpc.lightsail.network'],
+  usdy: 'CB3YA656OYIHU57657I5KGSBRHE5I3OZU4VFC22PYAOANFZHEWNYGAGP',
+  usdc: 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75',
+  oracle: 'CBMGLKUQZVSAIL5CPDDAWSUY7MAKXISHMOZEVLMBUWBMFGHRJSR4WYRF',
+  pool: 'CAFHLHGZXOVNCGFJ7DOXL7JDNMBCEZKDI3LS5NRQH3GXC7CSIMQZHUSM',
+} as const;

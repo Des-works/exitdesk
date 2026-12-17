@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="description" content="Tokenized fund shares to USDC in one Stellar transaction. A testnet desk you can launch and drive in your browser.">
+<meta name="description" content="Tokenized fund shares to test dollars in one Stellar transaction. A testnet desk you can launch and drive in your browser.">
 <meta name="theme-color" content="#03060f">
 <title>ExitDesk</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -30,7 +30,7 @@
     <section class="fold">
       <div class="copy">
         <h1><span class="line"><span class="wd">Sell</span> <span class="wd">fund</span> <span class="wd">shares.</span></span> <span class="line line2"><span class="wd">Get</span> <span class="wd">dollars.</span></span></h1>
-        <p class="sub">Tokenized fund shares to USDC in one Stellar transaction.</p>
+        <p class="sub">Tokenized fund shares to test dollars in one Stellar transaction.</p>
         <button class="cta" id="launch" type="button"><span>Launch your desk</span></button>
         <p class="under">Stellar testnet. Nothing to install.</p>
         <noscript><p class="under">The desk runs in your browser and needs JavaScript.</p></noscript>
@@ -42,12 +42,50 @@
         </svg>
       </div>
     </section>
-    <section id="how">
-      <h2>How it works</h2>
-      <p>You sell shares. The desk pays the lower of oracle and pool price, less a fee. Five guards can refuse.</p>
-    </section>
   </div>
   <div id="app"></div>
+
+  <section id="how" aria-labelledby="how-title">
+    <h2 id="how-title">How it works</h2>
+    <svg class="flow-diagram" viewBox="0 0 360 250" role="img" aria-label="The seller sends shares to the desk and is paid test dollars. Lenders fund the desk. The oracle and the pool set the price.">
+      <path class="wire price" d="M95 44 L160 96"/>
+      <path class="wire price" d="M265 44 L200 96"/>
+      <path class="wire shares" d="M92 112 L132 112"/>
+      <path class="wire usd" d="M132 140 L92 140"/>
+      <path class="wire usd" d="M180 196 L180 156"/>
+      <g class="node"><rect x="45" y="10" width="100" height="34" rx="17"/><text x="95" y="32">Oracle</text></g>
+      <g class="node"><rect x="215" y="10" width="100" height="34" rx="17"/><text x="265" y="32">Pool</text></g>
+      <g class="node"><rect x="6" y="104" width="86" height="44" rx="22"/><text x="49" y="131">Seller</text></g>
+      <g class="node desk-node"><rect x="132" y="96" width="96" height="60" rx="30"/><text x="180" y="131">Desk</text></g>
+      <g class="node"><rect x="125" y="196" width="110" height="44" rx="22"/><text x="180" y="223">Lenders</text></g>
+    </svg>
+    <p>Your shares are priced at the lower of oracle and pool, less a fee. Lenders fund it. Five guards can refuse.</p>
+  </section>
+
+  <section id="mainnet" aria-labelledby="mainnet-title" hidden>
+    <h2 id="mainnet-title">Mainnet reference data</h2>
+    <dl>
+      <dt><a class="ext" href="https://stellar.expert/explorer/public/contract/CBMGLKUQZVSAIL5CPDDAWSUY7MAKXISHMOZEVLMBUWBMFGHRJSR4WYRF" target="_blank" rel="noreferrer">RedStone USDY price</a></dt><dd id="ref-price"></dd>
+      <dt>Written</dt><dd id="ref-time"></dd>
+      <dt><a class="ext" href="https://stellar.expert/explorer/public/contract/CAFHLHGZXOVNCGFJ7DOXL7JDNMBCEZKDI3LS5NRQH3GXC7CSIMQZHUSM" target="_blank" rel="noreferrer">Aquarius pool reserves</a></dt><dd id="ref-usdy"></dd>
+      <dt></dt><dd id="ref-usdc"></dd>
+    </dl>
+    <p>Read only. No desk is deployed on mainnet.</p>
+  </section>
+
+  <footer id="limits">
+    <p>Testnet only. Not audited. No yield. The oracle and pool are stand ins you control. Lenders bear losses.</p>
+    <nav aria-label="Project">
+      <a class="ext" href="https://github.com/Des-works/exitdesk" target="_blank" rel="noreferrer">Repository</a>
+      <a class="ext" href="https://github.com/Des-works/exitdesk/blob/main/README.md" target="_blank" rel="noreferrer">README</a>
+      <a class="ext" href="https://github.com/Des-works/exitdesk/blob/main/contracts/exit-desk/src/lib.rs" target="_blank" rel="noreferrer">Contract source</a>
+    </nav>
+    <details>
+      <summary>Wasm hashes</summary>
+      <p>Desk <code>f1ef70de12247d75fb5aa4a95b968fb64625ca24492f44d1669b13bcb3b4b129</code></p>
+      <p>Oracle and pool <code>e72541c96d656ee0e46e056a80e8b2d56daacb7e6d9ffa4d330c05219f5d3aac</code></p>
+    </details>
+  </footer>
 </main>
 
 <script type="module" src="/src/main.ts"></script>

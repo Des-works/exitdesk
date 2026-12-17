@@ -6,7 +6,7 @@ import './styles.css';
 import { animate } from 'motion';
 import { startFlow } from './glass/flow.ts';
 import { refract } from './glass/refract.ts';
-import { SPRING, isStill, onStillChange, togglePause } from './motion.ts';
+import { SPRING, isStill, onStillChange, togglePause, whileSeen } from './motion.ts';
 import { pill } from './press.ts';
 
 const $ = <T extends Element = HTMLElement>(s: string) => document.querySelector(s) as unknown as T;
@@ -26,17 +26,46 @@ pause.onclick = () => {
 };
 
 let breathing: ReturnType<typeof animate> | undefined;
-onStillChange(() => (isStill() ? breathing?.pause() : breathing?.play()));
+let breathe = false;
+// The lens breathes only while it is on screen and motion is on.
+whileSeen(lens, (moving) => {
+  breathe = moving;
+  if (moving) breathing?.play();
+  else breathing?.pause();
+});
 
 if (!isStill()) {
-  animate(lens, { scale: [0.92, 1], filter: ['blur(22px)', 'blur(0px)'], opacity: [0, 1] }, { type: 'spring', duration: 0.9, bounce: 0.25 })
-    .then(() => {
-      lens.style.filter = 'none';
-      breathing = animate(lens, { scale: [1, 1.028, 1], y: [0, -10, 0] }, { duration: 7, repeat: Infinity, ease: 'easeInOut' });
-    });
-  document.querySelectorAll('h1 .wd').forEach((w, i) => animate(w, { y: [34, 0], opacity: [0, 1] }, { ...SPRING, delay: 0.15 + i * 0.04 }));
-  document.querySelectorAll('.sub, #launch, .under').forEach((el, i) => animate(el, { y: [18, 0], opacity: [0, 1] }, { ...SPRING, delay: 0.4 + i * 0.07 }));
+  const intro = [
+    animate(lens, { scale: [0.92, 1], filter: ['blur(22px)', 'blur(0px)'], opacity: [0, 1] }, { type: 'spring', duration: 0.9, bounce: 0.25 }),
+    ...[...document.querySelectorAll('h1 .wd')].map((w, i) => animate(w, { y: [34, 0], opacity: [0, 1] }, { ...SPRING, delay: 0.15 + i * 0.04 })),
+    ...[...document.querySelectorAll('.sub, #launch, .under')].map((el, i) => animate(el, { y: [18, 0], opacity: [0, 1] }, { ...SPRING, delay: 0.4 + i * 0.07 })),
+  ];
+  // Motion turned off during the entrance: jump to where it ends.
+  const off = onStillChange(() => isStill() && intro.forEach((a) => a.complete()));
+  intro[0].then(() => {
+    off();
+    lens.style.filter = 'none';
+    breathing = animate(lens, { scale: [1, 1.028, 1], y: [0, -10, 0] }, { duration: 7, repeat: Infinity, ease: 'easeInOut' });
+    if (!breathe) breathing.pause();
+  });
 }
+
+new IntersectionObserver(([entry]) => {
+  if (!launched) flow.dim(entry.isIntersecting ? 1 : 0);
+}, { rootMargin: '0px 0px -35% 0px' }).observe($('#how'));
+
+// CSS loops stop with their section off screen.
+for (const el of document.querySelectorAll('.copy, #how, #app')) {
+  whileSeen(el, (moving) => el.classList.toggle('idle', !moving));
+}
+
+// Mainnet figures are fetched once, when the reader gets near them.
+const near = new IntersectionObserver(([entry]) => {
+  if (!entry.isIntersecting) return;
+  near.disconnect();
+  import('./reference.ts').then((m) => m.showReference($('#mainnet'))).catch(() => {});
+}, { rootMargin: '100px' });
+near.observe($('#how'));
 
 const load = () => import('./ui/mount.tsx');
 let launched = false;

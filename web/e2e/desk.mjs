@@ -109,10 +109,18 @@ try {
   await shot(p, 'break');
   await audit('break it');
   const lit = () => p.locator('.guard.stop').allInnerTexts().then((all) => all.map((t) => t.replace(/\s+/g, ' ')));
-  for (const [id, expected, guard] of [
-    ['stale', 'Stale', 'Price age'], ['jump', 'PriceJumped', 'Price step'], ['drop', 'PriceFell', 'Price step'],
-    ['pool', 'PoolDiverged', 'Pool band'], ['stranger', 'NotAllowed'], ['late', 'Expired'], ['min', 'Slippage'],
-    ['big', 'ExitTooLarge', 'Limits'], ['paused', 'Paused'],
+  const proof = (name) => `Contract error: ${name}. Simulated only, nothing was sent.`;
+  const passed = () => p.locator('.result .passed').isVisible();
+  for (const [id, expected, guard, sentence] of [
+    ['stale', 'Stale', 'Price age', 'to pay on a price older than 90 seconds'],
+    ['jump', 'PriceJumped', 'Price step', 'a price 0.2% above the last one it accepted'],
+    ['drop', 'PriceFell', 'Price step', 'a price 0.1% below the last one it accepted'],
+    ['pool', 'PoolDiverged', 'Pool band', 'to pay while the pool was over 1.5% under the oracle'],
+    ['stranger', 'NotAllowed', null, 'a seller that is not on its allowlist'],
+    ['late', 'Expired', null, 'an order that had run out a minute earlier'],
+    ['min', 'Slippage', null, 'to sell for less than the minimum the seller set'],
+    ['big', 'ExitTooLarge', 'Limits', 'a single sale of more than 10 DTF'],
+    ['paused', 'Paused', null, 'a sale while its admin had it paused'],
   ]) {
     at = Date.now();
     await p.locator(`[data-id=${id}]`).click();
@@ -121,8 +129,10 @@ try {
       await shot(p, 'countdown');
     }
     await settled(p);
-    const head = await text('.result .refusal');
-    check(head === `Refused: ${expected}`, `${id}: ${head} (${((Date.now() - at) / 1000).toFixed(1)} s) ${await text('.result .small')}`);
+    const head = await text('.result .verdict');
+    check(head === `Blocked. The desk refused ${sentence}.` && await passed(),
+      `${id}: ${head} (${((Date.now() - at) / 1000).toFixed(1)} s)`);
+    check((await text('.result .proof')) === proof(expected), `${id}: ${await text('.result .proof')}`);
     await p.waitForTimeout(900);
     const stopped = await lit();
     check(guard ? stopped.length === 1 && stopped[0].startsWith(guard) : stopped.length === 0,
@@ -142,6 +152,7 @@ try {
   for (const row of ['DTF the desk counts', 'TUSD the desk counts', 'Lender credit', 'Estimated payout for 10 DTF']) {
     check(gift[row][0] === gift[row][1], `gift: ${row} unchanged at ${gift[row][0]}`);
   }
+  check(await passed(), 'gift: tagged as a pass');
   await shot(p, 'gift');
 
   await p.locator('[data-id=claw]').click();
@@ -152,11 +163,15 @@ try {
   check(claw['DTF the desk counts'].join() === '10.0000000,6.0000000', 'clawback: recognized inventory 10 to 6');
   check(claw['Lender would get'][0].endsWith('+ 10.0000000 DTF') && claw['Lender would get'][1].endsWith('+ 6.0000000 DTF'),
     'clawback: the lender would get 6 DTF instead of 10');
+  check(await passed(), 'clawback: tagged as a pass');
   await shot(p, 'clawback');
 
   await p.locator('[data-id=freeze]').click();
   await settled(p);
-  check((await text('.result .refusal')) === 'Refused: Frozen', `freeze: ${await text('.result .small')}`);
+  check((await text('.result .verdict')) === 'Blocked. The desk refused a sale while the issuer had it frozen.' && await passed(),
+    `freeze: ${await text('.result .verdict')}`);
+  check((await text('.result .proof')) === proof('Frozen'), `freeze: ${await text('.result .proof')}`);
+  check((await p.locator('.result .refusal').count()) === 0, 'freeze: no red line in Break it');
   const resold = await receiptHash('.result .receipt a');
   const second = await horizon(resold);
   check(second.successful === true, `freeze: ${await text('.result .receipt')} ${resold}, ledger ${second.ledger}`);

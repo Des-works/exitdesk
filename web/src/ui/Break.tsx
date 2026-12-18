@@ -13,6 +13,8 @@ export function Break({ desk }: { desk: DeskState }) {
   const { busy, progress, attack, tried, waiting, snapshot } = desk;
   const lent = snapshot!.lpCredit > 0n;
   const running = ATTACKS.find((a) => a.id === busy);
+  // A refusal the item expected is the desk winning, so it reads as a pass.
+  const blocked = attack?.held && attack.reason && ATTACKS.find((a) => a.id === attack.id)!.blocked;
 
   return (
     <>
@@ -48,10 +50,14 @@ export function Break({ desk }: { desk: DeskState }) {
         {running && <p className="progressLine">{waiting ? 'Waiting for confirmation' : progress ?? running.label}</p>}
         {attack && !busy && (
           <motion.div key={attack.id} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={SPRING}>
-            <p className={attack.reason ? 'refusal' : 'verdict'}>
-              {attack.reason ? `Refused: ${attack.reason.name}` : attack.label}
-            </p>
-            <p className="small">{attack.text}{attack.reason && ' The refused sale was only simulated.'}</p>
+            <div className="headline">
+              <p className="verdict">
+                {blocked ? `Blocked. ${blocked}` : attack.reason ? `Refused: ${attack.reason.name}` : attack.label}
+              </p>
+              {attack.held && <span className="passed">✓ Pass</span>}
+            </div>
+            {attack.reason && <p className="small proof">Contract error: {attack.reason.name}. Simulated only, nothing was sent.</p>}
+            {attack.text && <p className="small">{attack.text}</p>}
             {attack.rows && (
               <table>
                 <thead><tr><th scope="col"><span className="sr">Figure</span></th><th scope="col">Before</th><th scope="col">After</th></tr></thead>

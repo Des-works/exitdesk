@@ -85,8 +85,8 @@ try {
 
   await p.getByRole('navigation', { name: 'Steps' }).getByRole('button', { name: 'Break it' }).tap();
   await p.locator('[data-id=late]').tap();
-  await p.locator('.result .refusal', { hasText: 'Refused: Expired' }).waitFor({ timeout: 120_000 });
-  check(true, 'webkit: a Break it item is refused by name');
+  await p.locator('.result .proof', { hasText: 'Contract error: Expired.' }).waitFor({ timeout: 120_000 });
+  check(true, 'webkit: a Break it item is blocked, with the error by name');
   await p.waitForTimeout(1500);
   await shot(p, 'webkit-phone-break');
   await audit('webkit break it');

@@ -105,7 +105,7 @@ try {
   await steps.getByRole('button', { name: 'Break it' }).click();
   await p.locator('[data-id=freeze]').click();
   await settled(p);
-  check((await text('.result .refusal')) === 'Refused: Frozen', `freeze on a low desk: ${await text('.result .small')}`);
+  check((await text('.result .proof')).startsWith('Contract error: Frozen.'), `freeze on a low desk: ${await text('.result .verdict')}`);
   check((await text('.result .receipt')).startsWith('Sold 10 DTF'), `third sale, after lending again: ${await text('.result .receipt')}`);
   await shot(p, 'freeze-topup');
 

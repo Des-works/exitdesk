@@ -12,18 +12,18 @@ import { addr, i128, u64, type Role, type Sandbox } from './sandbox.ts';
 export const GROUPS = ['Price', 'Seller', 'Issuer and admin'] as const;
 
 export const ATTACKS = [
-  { id: 'stale', group: 'Price', label: 'Old price', expect: 'Stale', why: 'The price is older than 90 seconds.' },
-  { id: 'jump', group: 'Price', label: 'Price jumps', expect: 'PriceJumped', why: 'The price rose 0.2% from the last accepted price.' },
-  { id: 'drop', group: 'Price', label: 'Price drops', expect: 'PriceFell', why: 'The price fell 0.1% from the last accepted price.' },
-  { id: 'pool', group: 'Price', label: 'Pool is pushed', expect: 'PoolDiverged', why: 'The pool is over 1.5% under the oracle.' },
-  { id: 'stranger', group: 'Seller', label: 'Stranger sells', expect: 'NotAllowed', why: 'This account is not on the allowlist.' },
-  { id: 'late', group: 'Seller', label: 'Late order', expect: 'Expired', why: 'The order was valid until a minute ago.' },
-  { id: 'min', group: 'Seller', label: 'Minimum payout too high', expect: 'Slippage', why: 'The seller asked for 0.0000001 TUSD more than the quote.' },
-  { id: 'big', group: 'Seller', label: 'Too big a sale', expect: 'ExitTooLarge', why: 'One sale may not exceed 10 DTF.' },
-  { id: 'paused', group: 'Issuer and admin', label: 'Desk paused', expect: 'Paused', why: 'The desk admin paused it.' },
-  { id: 'gift', group: 'Issuer and admin', label: 'Free money sent in', expect: '', why: '' },
-  { id: 'claw', group: 'Issuer and admin', label: 'Issuer claws back', expect: '', why: '' },
-  { id: 'freeze', group: 'Issuer and admin', label: 'Issuer freezes', expect: 'Frozen', why: 'The issuer froze the desk.' },
+  { id: 'stale', group: 'Price', label: 'Old price', expect: 'Stale', blocked: 'The desk refused to pay on a price older than 90 seconds.' },
+  { id: 'jump', group: 'Price', label: 'Price jumps', expect: 'PriceJumped', blocked: 'The desk refused a price 0.2% above the last one it accepted.' },
+  { id: 'drop', group: 'Price', label: 'Price drops', expect: 'PriceFell', blocked: 'The desk refused a price 0.1% below the last one it accepted.' },
+  { id: 'pool', group: 'Price', label: 'Pool is pushed', expect: 'PoolDiverged', blocked: 'The desk refused to pay while the pool was over 1.5% under the oracle.' },
+  { id: 'stranger', group: 'Seller', label: 'Stranger sells', expect: 'NotAllowed', blocked: 'The desk refused a seller that is not on its allowlist.' },
+  { id: 'late', group: 'Seller', label: 'Late order', expect: 'Expired', blocked: 'The desk refused an order that had run out a minute earlier.' },
+  { id: 'min', group: 'Seller', label: 'Minimum payout too high', expect: 'Slippage', blocked: 'The desk refused to sell for less than the minimum the seller set.' },
+  { id: 'big', group: 'Seller', label: 'Too big a sale', expect: 'ExitTooLarge', blocked: 'The desk refused a single sale of more than 10 DTF.' },
+  { id: 'paused', group: 'Issuer and admin', label: 'Desk paused', expect: 'Paused', blocked: 'The desk refused a sale while its admin had it paused.' },
+  { id: 'gift', group: 'Issuer and admin', label: 'Free money sent in', expect: '', blocked: '' },
+  { id: 'claw', group: 'Issuer and admin', label: 'Issuer claws back', expect: '', blocked: '' },
+  { id: 'freeze', group: 'Issuer and admin', label: 'Issuer freezes', expect: 'Frozen', blocked: 'The desk refused a sale while the issuer had it frozen.' },
 ] as const;
 
 export type AttackId = (typeof ATTACKS)[number]['id'];
@@ -229,7 +229,7 @@ export function createAttacks(sandbox: Sandbox, desk: Desk, roles: Roles) {
         sale = { hash: sold.hash, net: String(sold.net) };
         after = `Unfrozen, and the same sale paid ${exact(sold.net)} TUSD.`;
       }
-      return { ...base, held: reason?.name === item.expect, reason, text: `${item.why} ${after}`, sale };
+      return { ...base, held: reason?.name === item.expect, reason, text: after, sale };
     }
 
     const { reason, oldPrice, note } = await refusal(id, say);
@@ -239,7 +239,7 @@ export function createAttacks(sandbox: Sandbox, desk: Desk, roles: Roles) {
       held,
       reason,
       oldPrice,
-      text: [held ? item.why : reason ? 'Not the expected refusal.' : 'The sale was not refused.', note]
+      text: [held ? '' : reason ? 'Not the expected refusal.' : 'The sale was not refused.', note]
         .filter(Boolean).join(' '),
     };
   }

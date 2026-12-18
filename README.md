@@ -2,7 +2,7 @@
 
 **Sell tokenized fund shares for USDC in one Stellar transaction.** A Soroban contract with a live testnet sandbox in your browser.
 
-**[Try it live](LIVE_URL)**
+**[Try it live](https://exitdesk.vercel.app)**
 
 ![The ExitDesk start page: Sell fund shares. Get dollars.](docs/img/hero.png)
 

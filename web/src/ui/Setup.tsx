@@ -6,7 +6,7 @@ import { External } from './Link.tsx';
 import type { useDesk } from './useDesk.ts';
 
 export function Setup({ desk }: { desk: ReturnType<typeof useDesk> }) {
-  const { steps, error, waiting, startedAt } = desk;
+  const { steps, error, waiting, startedAt, builtSeconds } = desk;
   const done = steps.filter((s) => s.status === 'done').length;
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -52,7 +52,7 @@ export function Setup({ desk }: { desk: ReturnType<typeof useDesk> }) {
         ))}
       </ol>
       <p className="status" role="status">
-        {error ?? (waiting ? 'Waiting for confirmation' : done === steps.length ? `Built in ${seconds} seconds` : `${seconds} s. Usually one to two minutes.`)}
+        {error ?? (waiting ? 'Waiting for confirmation' : done === steps.length ? builtSeconds && `Built in ${builtSeconds} seconds` : `${seconds} s. Usually one to two minutes.`)}
       </p>
       {error && (
         <div className="retry">

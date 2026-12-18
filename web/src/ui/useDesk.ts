@@ -103,6 +103,7 @@ export function useDesk() {
   const [check, setCheck] = useState<Check>();
   const [error, setError] = useState<string>();
   const [startedAt, setStartedAt] = useState<number>();
+  const [builtSeconds, setBuiltSeconds] = useState<string>();
   const [feedOn, setFeedOn] = useState(true);
   const ref = useRef<Chain | undefined>(undefined);
   const running = useRef(false);
@@ -148,8 +149,17 @@ export function useDesk() {
       sandbox.store.data.done.startedAt ??= String(Date.now());
       sandbox.store.save();
       setStartedAt(Number(sandbox.store.data.done.startedAt));
+      // Timed once, by the run that lands the last setup step.
+      const unfinished = !sandbox.store.data.done['allow-lp'];
+      setBuiltSeconds(sandbox.store.data.done.builtSeconds);
       await sandbox.setup((u: StepUpdate) =>
         setSteps((all) => all.map((s, i) => (i === u.index ? { ...s, status: u.status, hashes: u.hashes } : s))));
+      if (unfinished) {
+        const { done } = sandbox.store.data;
+        done.builtSeconds = String(Math.round((Date.now() - Number(done.startedAt)) / 1000));
+        sandbox.store.save();
+        setBuiltSeconds(done.builtSeconds);
+      }
       // Finish what a reload may have interrupted, then read the desk.
       for (const key of Object.values(sandbox.keys)) {
         // One that cannot be settled now stays stored and is shown as waiting.
@@ -301,7 +311,7 @@ export function useDesk() {
     : 0);
 
   return {
-    steps, ready, busy, progress, waiting, unresolved, expired, receipt, refused, attack, tried, check, error, startedAt, feedOn,
+    steps, ready, busy, progress, waiting, unresolved, expired, receipt, refused, attack, tried, check, error, startedAt, builtSeconds, feedOn,
     snapshot: view?.snapshot, quote: view?.quote, quoteRefused: view?.quoteRefused,
     ids: ref.current?.sandbox.ids, expiresIn, start, act, role, breakIt, confirm, clear, startOver,
   };

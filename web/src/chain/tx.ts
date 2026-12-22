@@ -9,6 +9,8 @@ import { Refusal, decodeEvents, type Contracts, type Reason } from './errors.ts'
 import { ACTION_STEPS, VISITOR_STEP, type Outcome, type Pending, type Store } from './store.ts';
 
 const FEE = String(Number(BASE_FEE) * 100);
+/** The largest fee a transaction can carry: the field is an unsigned 32 bit number of stroops. */
+const MAX_FEE = 0xffff_ffff;
 const TIMEOUT = 60; // seconds a signed transaction stays valid
 const SKEW = 10; // the lower bound is set this far back, for an RPC node a ledger behind
 
@@ -170,6 +172,10 @@ export function createSender(store: Store, known: () => Contracts, onWaiting: No
             throw new Error(`unexpected authorization for ${request.step}`);
           }
         }
+        // Storage rent rises steeply when testnet is full. Past the fee limit
+        // the call cannot be sent at any price, and trying again does not help yet.
+        const fee = Number(sim.minResourceFee) + Number(tx.fee);
+        if (fee > MAX_FEE) throw new Error(tooCostly(fee));
         tx = rpc.assembleTransaction(tx, sim).build();
       }
 
@@ -190,6 +196,11 @@ export function createSender(store: Store, known: () => Contracts, onWaiting: No
 
   return { send, reconcile: (address: string) => queued(address, () => reconcile(address)) };
 }
+
+const xlm = (stroops: number) => Math.floor(stroops / 1e7).toLocaleString('en-US');
+
+const tooCostly = (fee: number) =>
+  `The network is overloaded. This step needs ${xlm(fee)} test XLM right now and one transaction can pay ${xlm(MAX_FEE)} at most. It was not sent.`;
 
 export function simulationRefusal(sim: rpc.Api.SimulateTransactionErrorResponse, known: Contracts): Refusal {
   const reason = decodeEvents(sim.events ?? [], known)

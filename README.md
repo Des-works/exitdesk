@@ -59,6 +59,8 @@ The keys live in this browser tab only. "Start over" under Details throws them a
 
 <p align="center"><img src="docs/img/phone.png" width="300" alt="The console on a phone"></p>
 
+Launching deploys new contracts, so it depends on testnet having room. When testnet storage is over its target, rent can rise past the largest fee one transaction can carry (about 429 XLM). On 22 Dec 2026 a single deploy was priced at about 1,562 XLM. The page then says so, sends nothing for that step, and shows a recording of a finished run with links to real transactions. Try again works once the price comes down.
+
 The section "Mainnet reference data" on the page reads the RedStone USDY price and the Aquarius reserves from a public mainnet RPC. It is not a bid. No desk is deployed on mainnet.
 
 To run the page yourself, with Node 22.12 or newer:

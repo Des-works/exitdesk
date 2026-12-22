@@ -1,5 +1,5 @@
 // An interrupted send: what happens to a stored transaction after a reload.
-import { Account, BASE_FEE, Keypair, Networks, Operation, TransactionBuilder } from '@stellar/stellar-sdk';
+import { Account, Asset, BASE_FEE, Keypair, Networks, Operation, TransactionBuilder } from '@stellar/stellar-sdk';
 import { afterEach, expect, it, vi } from 'vitest';
 import { server } from '../src/chain/net.ts';
 import { openStore } from '../src/chain/store.ts';
@@ -116,4 +116,20 @@ it('does not trust history that starts after the signed lower bound', async () =
 
   expect(account).toHaveBeenCalled(); // only the unused sequence number settled it
   expect(landed?.expired).toBe(true);
+});
+
+it('does not send a call whose fee is above what a transaction can carry', async () => {
+  const store = openStore({ getItem: () => null, setItem: () => {}, removeItem: () => {} });
+  vi.spyOn(server, 'getAccount').mockResolvedValue(new Account(source.publicKey(), '1'));
+  vi.spyOn(server, 'getLatestLedger').mockResolvedValue({ closeTime: '1000000' } as never);
+  // The fee testnet asked for one deploy on 22 Dec 2026.
+  vi.spyOn(server, 'simulateTransaction').mockResolvedValue({ minResourceFee: '15623146174', result: { auth: [] } } as never);
+  const send = vi.spyOn(server, 'sendTransaction');
+  const call = Operation.createStellarAssetContract({ asset: new Asset('DTF', source.publicKey()) });
+
+  await expect(createSender(store, () => ({ tokens: [] })).send({ step: 'market', source, operations: [call] }))
+    .rejects.toThrow('The network is overloaded. This step needs 1,562 test XLM right now and one transaction can pay 429 at most.');
+
+  expect(send).not.toHaveBeenCalled();
+  expect(store.data.pending).toEqual({});
 });

@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import { useEffect, useRef, useState } from 'react';
 import { txUrl } from '../chain/net.ts';
 import { External } from './Link.tsx';
+import { Recorded } from './Recorded.tsx';
 import type { useDesk } from './useDesk.ts';
 
 export function Setup({ desk }: { desk: ReturnType<typeof useDesk> }) {
@@ -27,7 +28,8 @@ export function Setup({ desk }: { desk: ReturnType<typeof useDesk> }) {
         <motion.i initial={false} animate={{ scaleX: done / steps.length }} transition={{ type: 'spring', stiffness: 90, damping: 18 }} />
       </div>
       <ol>
-        {steps.map((step, i) => (
+        {/* After a failure the steps that never ran only push the answer down. */}
+        {steps.map((step, i) => (error && step.status === 'todo') || (
           <motion.li
             key={step.label}
             className={`step glass ${step.status}`}
@@ -54,12 +56,13 @@ export function Setup({ desk }: { desk: ReturnType<typeof useDesk> }) {
       <p className="status" role="status">
         {error ?? (waiting ? 'Waiting for confirmation' : done === steps.length ? builtSeconds && `Built in ${builtSeconds} seconds` : `${seconds} s. Usually one to two minutes.`)}
       </p>
-      {error && (
+      {error && <>
         <div className="retry">
           <button type="button" className="quiet glass" onClick={desk.start}>Try again</button>
           <button type="button" className="quiet" onClick={desk.startOver}>Start over</button>
         </div>
-      )}
+        <Recorded />
+      </>}
     </section>
   );
 }
